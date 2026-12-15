@@ -15,6 +15,7 @@ set -euo pipefail
 # -----------------------------------------------------------------------------
 
 ISSUES_DIR=".scratch/jobbot-pipeline/issues"
+ISSUES_DIR_EXPLICIT=false
 REQUIRED_STATUS="ready-for-agent"
 ALL_STATUSES=false
 DRY_RUN=false
@@ -31,6 +32,7 @@ AGY_EFFORT=""
 AGY_TIMEOUT=""
 LOG_DIR=".scratch/tdd-runner-logs"
 PROGRESS_FILE=".scratch/ralph-progress.txt"
+COMPLETED_INDEX_FILE=".scratch/.completed-tickets"
 PID_FILE=".scratch/tdd-runner.pid"
 TARGET_TICKETS=()
 ORIGINAL_ARGS=("$@")
@@ -44,7 +46,7 @@ Local Ralph-loop runner: reads ticket markdown files from
 frontier, and runs `/tdd` via `agy -p` in a fresh context window per ticket.
 
 Options:
-  --issues-dir <dir>      Directory containing ticket markdown files (default: .scratch/jobbot-pipeline/issues)
+  --issues-dir <dir>      Directory containing ticket markdown files (default: auto-discover .scratch/*/issues)
   --status <status>       Filter pending tickets by **Status:** (default: ready-for-agent)
   --all-statuses          Run any ticket whose status is not done/closed/completed
   --once                  HITL mode: run only the next unblocked frontier ticket and exit
@@ -86,6 +88,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --issues-dir)
       ISSUES_DIR="${2:?--issues-dir requires a value}"
+      ISSUES_DIR_EXPLICIT=true
       shift 2
       ;;
     --status)
@@ -166,7 +169,9 @@ while [[ $# -gt 0 ]]; do
       exit 1
       ;;
     *)
-      if [[ "$1" =~ ^#?[0-9]+$ ]]; then
+      if [[ "$1" =~ ^#([0-9]+)$ ]]; then
+        TARGET_TICKETS+=("gh:$((10#${BASH_REMATCH[1]}))")
+      elif [[ "$1" =~ ^[0-9]+$ ]]; then
         TARGET_TICKETS+=("$(normalize_id "$1")")
       else
         echo "Invalid ticket ID: $1" >&2
@@ -187,17 +192,35 @@ else
 fi
 cd "$REPO_ROOT"
 
-if [[ ! -d "$ISSUES_DIR" ]]; then
-  echo "Error: issues directory not found: $ISSUES_DIR" >&2
-  exit 1
+DISCOVERED_ISSUES_DIRS=()
+if [[ "$ISSUES_DIR_EXPLICIT" == true ]]; then
+  if [[ ! -d "$ISSUES_DIR" ]]; then
+    echo "Error: issues directory not found: $ISSUES_DIR" >&2
+    exit 1
+  fi
+  DISCOVERED_ISSUES_DIRS=("$ISSUES_DIR")
+else
+  if [[ -d "$ISSUES_DIR" ]]; then
+    DISCOVERED_ISSUES_DIRS+=("$ISSUES_DIR")
+  fi
+  for d in .scratch/*/issues; do
+    [[ -d "$d" ]] || continue
+    [[ "$d" == "$ISSUES_DIR" ]] && continue
+    DISCOVERED_ISSUES_DIRS+=("$d")
+  done
 fi
 
-mkdir -p "$LOG_DIR" "$(dirname "$PROGRESS_FILE")"
-touch "$PROGRESS_FILE"
+mkdir -p "$LOG_DIR" "$(dirname "$PROGRESS_FILE")" "$(dirname "$COMPLETED_INDEX_FILE")"
+touch "$PROGRESS_FILE" "$COMPLETED_INDEX_FILE"
 
-if [[ "$IS_DETACHED_CHILD" == true ]]; then
-  trap 'rm -f "$PID_FILE"' EXIT
-fi
+GH_STATE_CACHE_FILE="$(mktemp)"
+cleanup_runner_temps() {
+  rm -f "$GH_STATE_CACHE_FILE"
+  if [[ "$IS_DETACHED_CHILD" == true ]]; then
+    rm -f "$PID_FILE"
+  fi
+}
+trap cleanup_runner_temps EXIT
 
 if [[ "$DETACH" == true && "$IS_DETACHED_CHILD" == false ]]; then
   if [[ "$DRY_RUN" == true ]]; then
@@ -251,7 +274,11 @@ fi
 
 echo "Workspace  : $REPO_ROOT"
 echo "Git repo   : $IS_GIT_REPO"
-echo "Issues dir : $ISSUES_DIR"
+if [[ ${#DISCOVERED_ISSUES_DIRS[@]} -eq 0 ]]; then
+  echo "Issues dir : <none found under .scratch/*/issues>"
+else
+  echo "Issues dir : ${DISCOVERED_ISSUES_DIRS[*]}"
+fi
 echo "Status     : $([[ "$ALL_STATUSES" == true ]] && echo "<all non-done>" || echo "$REQUIRED_STATUS")"
 echo "Max Iter   : $([[ "$MAX_ITERATIONS" -eq 0 ]] && echo "unlimited" || echo "$MAX_ITERATIONS")"
 echo "Progress   : $PROGRESS_FILE"
@@ -265,19 +292,102 @@ fi
 ticket_file_for_id() {
   local want_id
   want_id="$(normalize_id "$1")"
-  local f base file_id
-  for f in "$ISSUES_DIR"/*.md; do
-    [[ -e "$f" ]] || continue
-    base="$(basename "$f")"
-    if [[ "$base" =~ ^([0-9]+)- ]]; then
-      file_id="$(normalize_id "${BASH_REMATCH[1]}")"
-      if [[ "$file_id" == "$want_id" ]]; then
+  local search_dir="${2:-}"
+  local dirs=()
+  if [[ -n "$search_dir" ]]; then
+    dirs=("$search_dir")
+  else
+    dirs=(${DISCOVERED_ISSUES_DIRS[@]+"${DISCOVERED_ISSUES_DIRS[@]}"})
+  fi
+  local d f base file_id
+  for d in ${dirs[@]+"${dirs[@]}"}; do
+    for f in "$d"/*.md; do
+      [[ -e "$f" ]] || continue
+      base="$(basename "$f")"
+      if [[ "$base" =~ ^([0-9]+)- ]]; then
+        file_id="$(normalize_id "${BASH_REMATCH[1]}")"
+        if [[ "$file_id" == "$want_id" ]]; then
+          echo "$f"
+          return 0
+        fi
+      fi
+    done
+  done
+  return 1
+}
+
+ticket_file_for_gh_issue() {
+  local want_gh="$1"
+  local search_dir="${2:-}"
+  local dirs=()
+  if [[ -n "$search_dir" ]]; then
+    dirs=("$search_dir")
+  else
+    dirs=(${DISCOVERED_ISSUES_DIRS[@]+"${DISCOVERED_ISSUES_DIRS[@]}"})
+  fi
+  local d f gh_ref
+  for d in ${dirs[@]+"${dirs[@]}"}; do
+    for f in "$d"/*.md; do
+      [[ -e "$f" ]] || continue
+      gh_ref="$(get_github_issue_ref "$f")"
+      if [[ -n "$gh_ref" && "$gh_ref" == "$want_gh" ]]; then
         echo "$f"
         return 0
       fi
-    fi
+    done
   done
   return 1
+}
+
+get_github_issue_ref() {
+  local file="$1"
+  awk '
+    /^\*\*GitHub Issue:\*\*/ {
+      sub(/^\*\*GitHub Issue:\*\*[[:space:]]*/, "")
+      if (match($0, /(#[0-9]+|\/issues\/[0-9]+|^[0-9]+)/)) {
+        val = substr($0, RSTART, RLENGTH)
+        gsub(/^#/, "", val)
+        gsub(/^\/issues\//, "", val)
+        print val + 0
+        exit
+      }
+    }
+  ' "$file"
+}
+
+get_github_issue_state() {
+  local gh_num="$1"
+  local cached
+  cached="$(awk -v k="$gh_num" '$1 == k { print $2; exit }' "$GH_STATE_CACHE_FILE")"
+  if [[ -n "$cached" ]]; then
+    echo "$cached"
+    return 0
+  fi
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "UNKNOWN"
+    return 1
+  fi
+  local state
+  if state="$(gh issue view "$gh_num" --json state --jq .state 2>/dev/null)"; then
+    state="$(printf '%s' "$state" | tr '[:lower:]' '[:upper:]')"
+    printf '%s %s\n' "$gh_num" "$state" >> "$GH_STATE_CACHE_FILE"
+    echo "$state"
+    return 0
+  fi
+  echo "UNKNOWN"
+  return 1
+}
+
+is_recorded_completed() {
+  local key="$1"
+  [[ -f "$COMPLETED_INDEX_FILE" ]] && grep -Fxq "$key" "$COMPLETED_INDEX_FILE"
+}
+
+record_completed_ticket() {
+  local key="$1"
+  if ! is_recorded_completed "$key"; then
+    printf '%s\n' "$key" >> "$COMPLETED_INDEX_FILE"
+  fi
 }
 
 ticket_id_from_file() {
@@ -322,33 +432,43 @@ is_status_done() {
 
 is_target_ticket() {
   local id="$1"
+  local gh_ref="${2:-}"
   if [[ ${#TARGET_TICKETS[@]} -eq 0 ]]; then
     return 0
   fi
-  local t
+  local t want_gh
   for t in "${TARGET_TICKETS[@]}"; do
-    if [[ "$t" == "$id" ]]; then
-      return 0
+    if [[ "$t" == gh:* ]]; then
+      want_gh="${t#gh:}"
+      if [[ -n "$gh_ref" && "$gh_ref" == "$want_gh" ]]; then
+        return 0
+      fi
+    else
+      if [[ "$t" == "$id" ]] || [[ -n "$gh_ref" && "$((10#$t))" == "$gh_ref" ]]; then
+        return 0
+      fi
     fi
   done
   return 1
 }
 
 is_already_attempted() {
-  local id="$1"
+  local key="$1"
   if [[ ${#ATTEMPTED_TICKETS[@]} -eq 0 ]]; then
     return 1
   fi
   local a
   for a in "${ATTEMPTED_TICKETS[@]}"; do
-    if [[ "$a" == "$id" ]]; then
+    if [[ "$a" == "$key" ]]; then
       return 0
     fi
   done
   return 1
 }
 
-# Extracts blocker IDs from `**Blocked by:** 01: ...; 02: ...` (immune to numbers in titles like `1-page`).
+# Extracts blocker tokens from `**Blocked by:**`:
+# - `gh:<num>` for `#123` or `.../issues/123` GitHub issue links
+# - `local:<norm_id>` for `01: ...` local ticket references
 get_blocker_ids() {
   local file="$1"
   local line
@@ -367,13 +487,36 @@ get_blocker_ids() {
     return 0
   fi
 
-  local seg trimmed
+  local seg subseg trimmed
   IFS=';' read -ra segments <<< "$line"
   for seg in ${segments[@]+"${segments[@]}"}; do
     trimmed="${seg#"${seg%%[![:space:]]*}"}"
-    if [[ "$trimmed" =~ ^#?([0-9]+)(:|[^0-9]|$) ]]; then
-      printf '%s\n' "$(normalize_id "${BASH_REMATCH[1]}")"
+    # If a segment lists comma-separated refs like "#12, #13" or "01, 02", split only on ", " before another ref.
+    local comma_ref_re=',[[:space:]]*(#[0-9]+|[0-9]+([[:space:]]*[:)]|$))'
+    local gh_ref_re='^#([0-9]+)(:|[^0-9]|$)'
+    local gh_url_re='/issues/([0-9]+)'
+    local local_ref_re='^([0-9]+)(:|[^0-9]|$)'
+    local paren_gh_re='\(#([0-9]+)\)'
+    if [[ "$trimmed" =~ $comma_ref_re ]]; then
+      local normalized_commas="${trimmed//, /;}"
+      IFS=';' read -ra subsegments <<< "$normalized_commas"
+    else
+      subsegments=("$trimmed")
     fi
+    for subseg in ${subsegments[@]+"${subsegments[@]}"}; do
+      subseg="${subseg#"${subseg%%[![:space:]]*}"}"
+      if [[ "$subseg" =~ $gh_ref_re ]] || [[ "$subseg" =~ $gh_url_re ]]; then
+        printf 'gh:%s\n' "$((10#${BASH_REMATCH[1]}))"
+      elif [[ "$subseg" =~ $local_ref_re ]]; then
+        local local_num
+        local_num="$(normalize_id "${BASH_REMATCH[1]}")"
+        if [[ "$subseg" =~ $paren_gh_re ]]; then
+          printf 'local:%s:gh:%s\n' "$local_num" "$((10#${BASH_REMATCH[1]}))"
+        else
+          printf 'local:%s\n' "$local_num"
+        fi
+      fi
+    done
   done
 }
 
@@ -381,21 +524,62 @@ get_blocker_ids() {
 is_ticket_unblocked() {
   local file="$1"
   local mode="${2:-check}"
-  local self_id
+  local ticket_dir self_id self_gh
+  ticket_dir="$(dirname "$file")"
   self_id="$(ticket_id_from_file "$file")"
+  self_gh="$(get_github_issue_ref "$file")"
 
   local unresolved=()
-  local ref ref_file ref_status
-  while IFS= read -r ref; do
-    [[ -z "$ref" ]] && continue
-    [[ "$ref" == "$self_id" ]] && continue
-    if ref_file="$(ticket_file_for_id "$ref")"; then
-      ref_status="$(get_ticket_status "$ref_file")"
-      if ! is_status_done "$ref_status"; then
-        unresolved+=("$ref")
+  local token ref_file ref_status gh_num gh_state local_ref
+  while IFS= read -r token; do
+    [[ -z "$token" ]] && continue
+    if [[ "$token" == gh:* ]]; then
+      gh_num="${token#gh:}"
+      [[ -n "$self_gh" && "$gh_num" == "$self_gh" ]] && continue
+      if ref_file="$(ticket_file_for_gh_issue "$gh_num" "$ticket_dir")" || ref_file="$(ticket_file_for_gh_issue "$gh_num")"; then
+        ref_status="$(get_ticket_status "$ref_file")"
+        if ! is_status_done "$ref_status"; then
+          unresolved+=("#${gh_num}")
+        fi
+      else
+        gh_state="$(get_github_issue_state "$gh_num" || true)"
+        if [[ "$gh_state" != "CLOSED" ]]; then
+          if [[ "$gh_state" == "OPEN" ]]; then
+            unresolved+=("#${gh_num}")
+          else
+            unresolved+=("#${gh_num}?")
+          fi
+        fi
       fi
-    else
-      unresolved+=("${ref}?")
+    elif [[ "$token" == local:* ]]; then
+      local rest="${token#local:}"
+      if [[ "$rest" == *:gh:* ]]; then
+        local_ref="${rest%%:gh:*}"
+        gh_num="${rest#*:gh:}"
+      else
+        local_ref="$rest"
+        gh_num=""
+      fi
+      [[ "$local_ref" == "$self_id" ]] && continue
+      if ref_file="$(ticket_file_for_id "$local_ref" "$ticket_dir")"; then
+        ref_status="$(get_ticket_status "$ref_file")"
+        if ! is_status_done "$ref_status"; then
+          unresolved+=("$local_ref")
+        fi
+      elif is_recorded_completed "${ticket_dir}:${local_ref}"; then
+        continue
+      elif [[ -n "$gh_num" ]]; then
+        gh_state="$(get_github_issue_state "$gh_num" || true)"
+        if [[ "$gh_state" != "CLOSED" ]]; then
+          if [[ "$gh_state" == "OPEN" ]]; then
+            unresolved+=("#${gh_num}")
+          else
+            unresolved+=("#${gh_num}?")
+          fi
+        fi
+      else
+        unresolved+=("${local_ref}?")
+      fi
     fi
   done < <(get_blocker_ids "$file")
 
@@ -409,11 +593,13 @@ is_ticket_unblocked() {
 }
 
 list_ticket_files_sorted() {
-  local f
-  for f in "$ISSUES_DIR"/*.md; do
-    [[ -e "$f" ]] || continue
-    echo "$f"
-  done | sort
+  local d f
+  for d in ${DISCOVERED_ISSUES_DIRS[@]+"${DISCOVERED_ISSUES_DIRS[@]}"}; do
+    for f in "$d"/*.md; do
+      [[ -e "$f" ]] || continue
+      echo "$f"
+    done | sort
+  done
 }
 
 is_candidate_status() {
@@ -430,12 +616,13 @@ is_candidate_status() {
 }
 
 find_next_unblocked_ticket() {
-  local f id status
+  local f id gh_ref status
   while IFS= read -r f; do
     [[ -z "$f" ]] && continue
     id="$(ticket_id_from_file "$f")"
-    is_target_ticket "$id" || continue
-    is_already_attempted "$id" && continue
+    gh_ref="$(get_github_issue_ref "$f")"
+    is_target_ticket "$id" "$gh_ref" || continue
+    is_already_attempted "$f" && continue
     status="$(get_ticket_status "$f")"
     is_candidate_status "$status" || continue
     if is_ticket_unblocked "$f"; then
@@ -456,7 +643,7 @@ build_tdd_plan_prompt() {
 
 Instructions (Ralph Loop Step 1 — Propose TDD Plan):
 1. Read the full local ticket specification first: ${file}
-2. Read CONTEXT.md at the workspace root, relevant ADRs in docs/adr/, .scratch/jobbot-pipeline/README.md, and ${PROGRESS_FILE} (if non-empty) to inherit learnings and conventions from prior tickets.
+2. Read CONTEXT.md at the workspace root, relevant ADRs in docs/adr/, any feature README under .scratch/, and ${PROGRESS_FILE} (if present/non-empty) to inherit learnings and conventions from prior tickets.
 3. Inspect pyproject.toml, src/jobbot/, and tests/ to understand existing module boundaries, async patterns, and pytest setup.
 4. Propose your TDD plan before writing any tests or implementation code:
    - Public interfaces and exact **seams under test**
@@ -470,9 +657,14 @@ build_tdd_accept_prompt() {
   local id="$1"
   local title="$2"
   local file="$3"
+  local gh_ref="${4:-}"
   local commit_step=""
   if [[ "$IS_GIT_REPO" == true && "$COMMIT_ON_COMPLETE" == true ]]; then
-    commit_step=$'\n4. Commit your verified changes for ticket #'"${id}"$' to the current git branch (do NOT commit '"${PROGRESS_FILE}"$' or .scratch/tdd-runner-logs/), referencing #'"${id}"$' in the commit message.'
+    local ref_label="#${id}"
+    if [[ -n "$gh_ref" ]]; then
+      ref_label="#${gh_ref}"
+    fi
+    commit_step=$'\n4. Commit your verified code/test changes for ticket #'"${id}"$' to the current git branch (do NOT commit .scratch/ files), referencing '"${ref_label}"$' in the commit message.'
   fi
 
   cat <<EOF
@@ -482,10 +674,43 @@ I accept and approve your proposed /tdd plan, public interfaces, seams under tes
 2. Run the full pytest test suite (and any configured lint/typechecks) after your final edit and ensure all tests pass.
 3. Append a concise summary entry (ticket #${id}, verified seams, files touched, test results, gotchas) to ${PROGRESS_FILE}. Do NOT overwrite prior entries.${commit_step}
 5. ONLY if all acceptance criteria in ${file} are verified and all tests pass:
-   - Update \`**Status:** ...\` to \`**Status:** done\` in ${file} (and check off verified \`- [x]\` acceptance boxes).
+   - Update \`**Status:** ...\` to \`**Status:** done\` in ${file} (and check off verified \`- [x]\` acceptance boxes). Do NOT delete ${file} yourself; the runner handles GitHub closing and local cleanup after verifying completion.
    - Output \`<promise>COMPLETE</promise>\` on its own line at the very end.
    Otherwise do NOT mark the ticket done and report the exact blocker.
 EOF
+}
+
+complete_ticket_on_github_and_cleanup() {
+  local file="$1"
+  local local_id="$2"
+  local gh_ref="$3"
+  local ticket_dir
+  ticket_dir="$(dirname "$file")"
+
+  if [[ -n "$gh_ref" ]]; then
+    if ! command -v gh >/dev/null 2>&1; then
+      echo "[GITHUB ERROR] 'gh' CLI not found; cannot close GitHub issue #${gh_ref}. Keeping local file ${file}." >&2
+      return 1
+    fi
+    local head_sha=""
+    if [[ "$IS_GIT_REPO" == true ]]; then
+      head_sha="$(git rev-parse --short HEAD 2>/dev/null || true)"
+    fi
+    gh issue edit "$gh_ref" --remove-label "ready-for-agent" >/dev/null 2>&1 || true
+    local close_comment="Completed via TDD runner (local ticket #${local_id}${head_sha:+, commit ${head_sha}})."
+    if ! gh issue close "$gh_ref" --reason completed --comment "$close_comment"; then
+      echo "[GITHUB ERROR] Failed to close GitHub issue #${gh_ref}; keeping local file ${file}." >&2
+      return 1
+    fi
+    echo "[GITHUB] Closed issue #${gh_ref} as completed."
+  else
+    echo "[GITHUB] No '**GitHub Issue:** #<number>' metadata in ${file}; skipping GitHub close."
+  fi
+
+  record_completed_ticket "${ticket_dir}:${local_id}"
+  rm -f "$file"
+  echo "[CLEANUP] Removed completed local ticket ${file}"
+  return 0
 }
 
 snapshot_conversation_ids() {
@@ -521,24 +746,26 @@ PROCESSED_COUNT=0
 
 if [[ "$DRY_RUN" == true ]]; then
   echo ""
-  echo "Dry run — inspecting local tickets in ${ISSUES_DIR}:"
+  echo "Dry run — inspecting local tickets (${DISCOVERED_ISSUES_DIRS[*]:-<none>}):"
   FOUND_ANY=false
   while IFS= read -r f; do
     [[ -z "$f" ]] && continue
     id="$(ticket_id_from_file "$f")"
-    is_target_ticket "$id" || continue
+    gh_ref="$(get_github_issue_ref "$f")"
+    is_target_ticket "$id" "$gh_ref" || continue
     FOUND_ANY=true
     title="$(get_ticket_title "$f")"
     status="$(get_ticket_status "$f")"
+    label="#${id}${gh_ref:+ (GH #${gh_ref})}"
 
     if is_status_done "$status"; then
-      echo "  [DONE]    #${id} — ${title}"
+      echo "  [DONE]    ${label} — ${title}"
     elif ! is_candidate_status "$status"; then
-      echo "  [SKIP]    #${id} (status=${status}) — ${title}"
+      echo "  [SKIP]    ${label} (status=${status}) — ${title}"
     elif blockers="$(is_ticket_unblocked "$f" list)"; then
-      echo "  [READY]   #${id} — ${title}"
+      echo "  [READY]   ${label} — ${title}"
     else
-      echo "  [BLOCKED] #${id} (by: ${blockers}) — ${title}"
+      echo "  [BLOCKED] ${label} (by: ${blockers}) — ${title}"
     fi
   done < <(list_ticket_files_sorted)
 
@@ -566,6 +793,7 @@ while true; do
   fi
 
   NEXT_ID="$(ticket_id_from_file "$NEXT_FILE")"
+  NEXT_GH_REF="$(get_github_issue_ref "$NEXT_FILE")"
   TICKET_TITLE="$(get_ticket_title "$NEXT_FILE")"
   TIMESTAMP="$(date +"%Y%m%d-%H%M%S")"
   START_ISO="$(date +"%Y-%m-%d %H:%M:%S")"
@@ -574,7 +802,7 @@ while true; do
 
   echo ""
   echo "================================================================="
-  echo "[${START_ISO}] [TICKET START] #${NEXT_ID} — ${TICKET_TITLE}"
+  echo "[${START_ISO}] [TICKET START] #${NEXT_ID}${NEXT_GH_REF:+ (GH #${NEXT_GH_REF})} — ${TICKET_TITLE}"
   echo "File     : ${NEXT_FILE}"
   echo "Log file : ${LOG_FILE}"
   echo "================================================================="
@@ -600,7 +828,7 @@ while true; do
 
   STEP1_CMD=("${AGY_BASE_CMD[@]}" -p "$PLAN_PROMPT")
 
-  ATTEMPTED_TICKETS+=("$NEXT_ID")
+  ATTEMPTED_TICKETS+=("$NEXT_FILE")
   PROCESSED_COUNT=$((PROCESSED_COUNT + 1))
 
   assert_fresh_agy_cmd "${STEP1_CMD[@]}"
@@ -703,7 +931,7 @@ while true; do
 
   EARLY_STATUS="$(get_ticket_status "$NEXT_FILE")"
   if [[ "$AGY_EXIT" -eq 0 ]] && ! is_status_done "$EARLY_STATUS" && ! grep -Fq "<promise>COMPLETE</promise>" "$LOG_FILE"; then
-    ACCEPT_PROMPT="$(build_tdd_accept_prompt "$NEXT_ID" "$TICKET_TITLE" "$NEXT_FILE")"
+    ACCEPT_PROMPT="$(build_tdd_accept_prompt "$NEXT_ID" "$TICKET_TITLE" "$NEXT_FILE" "$NEXT_GH_REF")"
     STEP2_CMD=("${AGY_BASE_CMD[@]}" --conversation "$TICKET_CONV_ID" -p "$ACCEPT_PROMPT")
     STEP2_MAX_ATTEMPTS=$(( ${#TRANSIENT_BACKOFFS[@]} + 1 ))
 
@@ -768,6 +996,13 @@ while true; do
     if [[ "$CONTINUE_ON_ERROR" == false ]]; then
       echo "Stopping loop so downstream blocked tickets are not skipped silently." >&2
       exit 1
+    fi
+  else
+    if ! complete_ticket_on_github_and_cleanup "$NEXT_FILE" "$NEXT_ID" "$NEXT_GH_REF"; then
+      if [[ "$CONTINUE_ON_ERROR" == false ]]; then
+        echo "Stopping loop because GitHub completion / local cleanup failed for ticket #${NEXT_ID}." >&2
+        exit 1
+      fi
     fi
   fi
 
