@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import type { ApplicationDetail, ApprovalDecision } from "../api/types";
+import { ArtifactsViewer, type ArtifactTextFetcher } from "./ArtifactsViewer";
 import { StatusBadge } from "./StatusBadge";
 
-type DetailTab = "overview" | "history";
+type DetailTab = "overview" | "artifacts" | "history";
 
 function formatPercent(value: number | null): string {
   if (value === null) {
@@ -50,6 +51,7 @@ interface ApplicationDetailPaneProps {
   onClose: () => void;
   onApproval?: (applicationId: string, decision: ApprovalDecision) => void;
   approving?: boolean;
+  fetchArtifactText: ArtifactTextFetcher;
 }
 
 export function ApplicationDetailPane({
@@ -60,6 +62,7 @@ export function ApplicationDetailPane({
   onClose,
   onApproval,
   approving = false,
+  fetchArtifactText,
 }: ApplicationDetailPaneProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
 
@@ -176,6 +179,17 @@ export function ApplicationDetailPane({
                 onClick={() => setActiveTab("overview")}
               >
                 Overview
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="detail-tab-artifacts"
+                aria-selected={activeTab === "artifacts"}
+                aria-controls="detail-tabpanel-artifacts"
+                className="detail-tab"
+                onClick={() => setActiveTab("artifacts")}
+              >
+                Artifacts
               </button>
               <button
                 type="button"
@@ -370,6 +384,17 @@ export function ApplicationDetailPane({
                     {detail.listing.description || "No description provided."}
                   </div>
                 </section>
+              </div>
+            ) : activeTab === "artifacts" ? (
+              <div
+                id="detail-tabpanel-artifacts"
+                role="tabpanel"
+                aria-labelledby="detail-tab-artifacts"
+              >
+                <ArtifactsViewer
+                  detail={detail}
+                  fetchArtifactText={fetchArtifactText}
+                />
               </div>
             ) : (
               <div

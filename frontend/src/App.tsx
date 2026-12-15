@@ -462,6 +462,12 @@ export default function App({ client: providedClient }: AppProps) {
     });
   }
 
+  const fetchArtifactText = useCallback(
+    (applicationId: string, artifactName: string, signal?: AbortSignal) =>
+      client.getArtifactText(applicationId, artifactName, signal),
+    [client],
+  );
+
   const shellClassName = selectedAppId
     ? "cockpit-shell cockpit-shell--with-detail"
     : "cockpit-shell";
@@ -581,6 +587,7 @@ export default function App({ client: providedClient }: AppProps) {
             onClose={() => setSelectedAppId(null)}
             onApproval={handleApproval}
             approving={pendingApprovalIds.has(selectedAppId)}
+            fetchArtifactText={fetchArtifactText}
           />
         )}
       </div>

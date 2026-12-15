@@ -244,4 +244,44 @@ describe("createCockpitClient", () => {
       message: "Cannot approve from pending_submission",
     });
   });
+
+  it("fetches text/JSON artifacts from /api/applications/{id}/artifacts/{name} and parses API errors", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response('{"summary":"Built systems"}', {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "artifact_not_found",
+              message: "Artifact 'cover_letter.txt' not found for application app-42.",
+              details: {},
+            },
+          }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const client = createCockpitClient({ fetchFn: fetchMock });
+    const text = await client.getArtifactText("app-42", "package.json");
+
+    expect(text).toBe('{"summary":"Built systems"}');
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "/api/applications/app-42/artifacts/package.json",
+    );
+
+    await expect(
+      client.getArtifactText("app-42", "cover_letter.txt"),
+    ).rejects.toMatchObject({
+      name: "CockpitApiError",
+      status: 404,
+      code: "artifact_not_found",
+      message: "Artifact 'cover_letter.txt' not found for application app-42.",
+    });
+  });
 });

@@ -170,6 +170,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(),
       submitApproval: vi.fn(),
+      getArtifactText: vi.fn(),
     };
 
     render(<App client={client} />);
@@ -268,6 +269,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(),
       submitApproval: vi.fn(),
+      getArtifactText: vi.fn(),
     };
 
     render(<App client={client} />);
@@ -358,6 +360,7 @@ describe("Pipeline Cockpit App", () => {
       listApplications,
       getApplication: vi.fn(),
       submitApproval: vi.fn(),
+      getArtifactText: vi.fn(),
     };
 
     render(<App client={client} />);
@@ -443,6 +446,7 @@ describe("Pipeline Cockpit App", () => {
       listApplications: vi.fn(),
       getApplication: vi.fn(),
       submitApproval: vi.fn(),
+      getArtifactText: vi.fn(),
     };
 
     render(<App client={client} />);
@@ -519,6 +523,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication,
       submitApproval: vi.fn(),
+      getArtifactText: vi.fn(),
     };
 
     render(<App client={client} />);
@@ -664,6 +669,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn().mockResolvedValue(submittedDetail),
       submitApproval: vi.fn(),
+      getArtifactText: vi.fn(),
     };
 
     render(<App client={client} />);
@@ -773,6 +779,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(async (id) => detailById[id]),
       submitApproval: vi.fn(),
+      getArtifactText: vi.fn(),
     };
 
     render(<App client={client} />);
@@ -909,6 +916,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(async (id) => allDetails[id]),
       submitApproval,
+      getArtifactText: vi.fn(),
     };
 
     render(<App client={client} />);
@@ -996,6 +1004,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(),
       submitApproval: vi.fn().mockRejectedValue(new Error("Transition conflict")),
+      getArtifactText: vi.fn(),
     };
 
     render(<App client={client} />);
@@ -1004,5 +1013,399 @@ describe("Pipeline Cockpit App", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Transition conflict");
+  });
+
+  it("renders Artifacts tab alongside Overview and History, populates switcher strictly from available_artifacts, applies status-aware defaults, and handles empty state", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/?bucket=all&app=app-sub");
+
+    const counts = makeCounts({
+      submitted: 1,
+      awaiting_approval: 1,
+      pending_matching: 1,
+    });
+    const items = [
+      makeApp({
+        application_id: "app-sub",
+        status: "submitted",
+        listing: { title: "Submitted Role", company: "Helios" } as ApplicationSummary["listing"],
+      }),
+      makeApp({
+        application_id: "app-rev",
+        status: "awaiting_approval",
+        listing: { title: "Review Role", company: "Northwind" } as ApplicationSummary["listing"],
+      }),
+      makeApp({
+        application_id: "app-empty",
+        status: "pending_matching",
+        listing: { title: "Empty Role", company: "Delta" } as ApplicationSummary["listing"],
+      }),
+    ];
+
+    const detailById: Record<string, ApplicationDetail> = {
+      "app-sub": makeDetail({
+        application_id: "app-sub",
+        status: "submitted",
+        available_artifacts: ["resume.pdf", "pre_submit.png", "confirmation.png"],
+        listing: { title: "Submitted Role", company: "Helios" } as ApplicationDetail["listing"],
+      }),
+      "app-rev": makeDetail({
+        application_id: "app-rev",
+        status: "awaiting_approval",
+        available_artifacts: ["resume.pdf", "cover_letter.txt"],
+        listing: { title: "Review Role", company: "Northwind" } as ApplicationDetail["listing"],
+      }),
+      "app-empty": makeDetail({
+        application_id: "app-empty",
+        status: "pending_matching",
+        tailored_package: null,
+        available_artifacts: [],
+        listing: { title: "Empty Role", company: "Delta" } as ApplicationDetail["listing"],
+      }),
+    };
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({ total: 3, counts }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 3,
+        limit: 25,
+        offset: 0,
+        items,
+      }),
+      getApplication: vi.fn(async (id) => detailById[id]),
+      submitApproval: vi.fn(),
+      getArtifactText: vi.fn().mockResolvedValue("Cover letter body"),
+    };
+
+    render(<App client={client} />);
+
+    const detailPane = await screen.findByRole("complementary", {
+      name: "Application detail",
+    });
+
+    // Overview, History, Artifacts tabs all present
+    expect(within(detailPane).getByRole("tab", { name: "Overview" })).toBeInTheDocument();
+    expect(within(detailPane).getByRole("tab", { name: "History" })).toBeInTheDocument();
+    const artifactsTab = within(detailPane).getByRole("tab", { name: "Artifacts" });
+
+    // Submitted application defaults to confirmation.png and shows only its available artifacts
+    await user.click(artifactsTab);
+    expect(artifactsTab).toHaveAttribute("aria-selected", "true");
+
+    const switcher = within(detailPane).getByRole("group", {
+      name: "Available artifacts",
+    });
+    const switcherButtons = within(switcher).getAllByRole("button");
+    expect(switcherButtons.map((btn) => btn.textContent)).toEqual([
+      "resume.pdf",
+      "pre_submit.png",
+      "confirmation.png",
+    ]);
+    expect(
+      within(switcher).getByRole("button", { name: "confirmation.png" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(switcher).queryByRole("button", { name: "cover_letter.pdf" }),
+    ).not.toBeInTheDocument();
+
+    // Non-submitted application defaults to resume.pdf
+    await user.click(screen.getByText("Review Role"));
+    await user.click(
+      await within(detailPane).findByRole("tab", { name: "Artifacts" }),
+    );
+    const reviewSwitcher = within(detailPane).getByRole("group", {
+      name: "Available artifacts",
+    });
+    expect(
+      within(reviewSwitcher).getAllByRole("button").map((btn) => btn.textContent),
+    ).toEqual(["resume.pdf", "cover_letter.txt"]);
+    expect(
+      within(reviewSwitcher).getByRole("button", { name: "resume.pdf" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // Empty artifacts state renders cleanly without a switcher
+    await user.click(screen.getByText("Empty Role"));
+    await user.click(
+      await within(detailPane).findByRole("tab", { name: "Artifacts" }),
+    );
+    expect(
+      within(detailPane).queryByRole("group", { name: "Available artifacts" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(detailPane).getByText(/No artifacts generated/i),
+    ).toBeInTheDocument();
+  });
+
+  it("renders inline PDF, PNG, cover_letter.txt, and pretty-printed package.json previews with Open raw links and fetch error handling", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/?bucket=submitted&app=app-pkg");
+
+    const counts = makeCounts({ submitted: 1 });
+    const summary = makeApp({
+      application_id: "app-pkg",
+      status: "submitted",
+      listing: {
+        title: "Staff Backend Engineer",
+        company: "Helios Labs",
+      } as ApplicationSummary["listing"],
+    });
+    const detail = makeDetail({
+      application_id: "app-pkg",
+      status: "submitted",
+      available_artifacts: [
+        "resume.pdf",
+        "cover_letter.pdf",
+        "cover_letter.txt",
+        "package.json",
+        "pre_submit.png",
+        "confirmation.png",
+      ],
+      listing: {
+        title: "Staff Backend Engineer",
+        company: "Helios Labs",
+      } as ApplicationDetail["listing"],
+    });
+
+    let failPackageJson = true;
+    const getArtifactText = vi.fn<CockpitClient["getArtifactText"]>(
+      async (_appId, artifactName) => {
+        if (artifactName === "cover_letter.txt") {
+          return "Dear Helios Team,\n\nI build resilient local-first pipelines.";
+        }
+        if (artifactName === "package.json") {
+          if (failPackageJson) {
+            throw new Error("Failed to read package.json");
+          }
+          return '{"summary":"Grounded profile","kept_bullets":["b1"]}';
+        }
+        return "";
+      },
+    );
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({ total: 1, counts }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 1,
+        limit: 25,
+        offset: 0,
+        items: [summary],
+      }),
+      getApplication: vi.fn().mockResolvedValue(detail),
+      submitApproval: vi.fn(),
+      getArtifactText,
+    };
+
+    render(<App client={client} />);
+
+    const detailPane = await screen.findByRole("complementary", {
+      name: "Application detail",
+    });
+    await user.click(within(detailPane).getByRole("tab", { name: "Artifacts" }));
+
+    // 1. Submitted defaults to confirmation.png -> inline image + Open raw
+    const confirmationImg = within(detailPane).getByRole("img", {
+      name: "confirmation.png preview",
+    });
+    expect(confirmationImg).toHaveAttribute(
+      "src",
+      "/api/applications/app-pkg/artifacts/confirmation.png",
+    );
+    expect(
+      within(detailPane).getByRole("link", { name: /Open raw/i }),
+    ).toHaveAttribute(
+      "href",
+      "/api/applications/app-pkg/artifacts/confirmation.png",
+    );
+
+    // 2. Switch to pre_submit.png -> inline image + Open raw
+    await user.click(
+      within(detailPane).getByRole("button", { name: "pre_submit.png" }),
+    );
+    expect(
+      within(detailPane).getByRole("img", { name: "pre_submit.png preview" }),
+    ).toHaveAttribute(
+      "src",
+      "/api/applications/app-pkg/artifacts/pre_submit.png",
+    );
+    expect(
+      within(detailPane).getByRole("link", { name: /Open raw/i }),
+    ).toHaveAttribute(
+      "href",
+      "/api/applications/app-pkg/artifacts/pre_submit.png",
+    );
+
+    // 3. Switch to resume.pdf and cover_letter.pdf -> inline PDF iframe + Open raw
+    await user.click(
+      within(detailPane).getByRole("button", { name: "resume.pdf" }),
+    );
+    const resumeFrame = within(detailPane).getByTitle("resume.pdf preview");
+    expect(resumeFrame.tagName).toBe("IFRAME");
+    expect(resumeFrame).toHaveAttribute(
+      "src",
+      "/api/applications/app-pkg/artifacts/resume.pdf",
+    );
+    const resumeRawLink = within(detailPane).getByRole("link", {
+      name: /Open raw/i,
+    });
+    expect(resumeRawLink).toHaveAttribute(
+      "href",
+      "/api/applications/app-pkg/artifacts/resume.pdf",
+    );
+    expect(resumeRawLink).toHaveAttribute("target", "_blank");
+
+    await user.click(
+      within(detailPane).getByRole("button", { name: "cover_letter.pdf" }),
+    );
+    const coverFrame = within(detailPane).getByTitle("cover_letter.pdf preview");
+    expect(coverFrame.tagName).toBe("IFRAME");
+    expect(coverFrame).toHaveAttribute(
+      "src",
+      "/api/applications/app-pkg/artifacts/cover_letter.pdf",
+    );
+    expect(
+      within(detailPane).getByRole("link", { name: /Open raw/i }),
+    ).toHaveAttribute(
+      "href",
+      "/api/applications/app-pkg/artifacts/cover_letter.pdf",
+    );
+
+    // 4. Switch to cover_letter.txt -> fetches text and displays formatted text + Open raw
+    await user.click(
+      within(detailPane).getByRole("button", { name: "cover_letter.txt" }),
+    );
+    expect(getArtifactText).toHaveBeenCalledWith(
+      "app-pkg",
+      "cover_letter.txt",
+      expect.any(AbortSignal),
+    );
+    expect(
+      await within(detailPane).findByText(
+        /I build resilient local-first pipelines\./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(detailPane).getByRole("link", { name: /Open raw/i }),
+    ).toHaveAttribute(
+      "href",
+      "/api/applications/app-pkg/artifacts/cover_letter.txt",
+    );
+
+    // 5. Switch to package.json -> handles fetch error gracefully, then pretty-prints valid JSON
+    await user.click(
+      within(detailPane).getByRole("button", { name: "package.json" }),
+    );
+    expect(
+      await within(detailPane).findByRole("alert"),
+    ).toHaveTextContent("Failed to read package.json");
+    expect(
+      within(detailPane).getByRole("link", { name: /Open raw/i }),
+    ).toHaveAttribute(
+      "href",
+      "/api/applications/app-pkg/artifacts/package.json",
+    );
+
+    failPackageJson = false;
+    await user.click(
+      within(detailPane).getByRole("button", { name: "cover_letter.txt" }),
+    );
+    await user.click(
+      within(detailPane).getByRole("button", { name: "package.json" }),
+    );
+    const jsonBlock = await within(detailPane).findByTestId("artifact-text-content");
+    expect(jsonBlock.textContent).toContain('  "summary": "Grounded profile"');
+    expect(jsonBlock.textContent).toContain('  "kept_bullets": [');
+  });
+
+  it("surfaces provenance failure and fallback warnings alongside the artifact viewer only when present", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/?bucket=all&app=app-warn");
+
+    const counts = makeCounts({ awaiting_approval: 2 });
+    const items = [
+      makeApp({
+        application_id: "app-warn",
+        status: "awaiting_approval",
+        provenance_passed: false,
+        used_fallback: true,
+        listing: { title: "Flagged Role", company: "Acme Corp" } as ApplicationSummary["listing"],
+      }),
+      makeApp({
+        application_id: "app-clean",
+        status: "awaiting_approval",
+        provenance_passed: true,
+        used_fallback: false,
+        listing: { title: "Clean Role", company: "Northwind" } as ApplicationSummary["listing"],
+      }),
+    ];
+
+    const detailById: Record<string, ApplicationDetail> = {
+      "app-warn": makeDetail({
+        application_id: "app-warn",
+        status: "awaiting_approval",
+        available_artifacts: ["resume.pdf", "cover_letter.pdf"],
+        tailored_package: {
+          resume_pdf_url: "/api/applications/app-warn/artifacts/resume.pdf",
+          cover_letter_pdf_url: "/api/applications/app-warn/artifacts/cover_letter.pdf",
+          cover_letter_txt_url: "/api/applications/app-warn/artifacts/cover_letter.txt",
+          package_json_url: "/api/applications/app-warn/artifacts/package.json",
+          provenance_report: {
+            passed: false,
+            violations: ["Invented metric 40% in b1"],
+            fallback_bullet_ids: ["b1"],
+            retries: 1,
+            used_fallback: true,
+          },
+          kept_bullet_ids: ["b1"],
+          trimmed_bullet_ids: [],
+          auto_approved: false,
+          auto_approved_reason: null,
+        },
+        listing: { title: "Flagged Role", company: "Acme Corp" } as ApplicationDetail["listing"],
+      }),
+      "app-clean": makeDetail({
+        application_id: "app-clean",
+        status: "awaiting_approval",
+        available_artifacts: ["resume.pdf"],
+        listing: { title: "Clean Role", company: "Northwind" } as ApplicationDetail["listing"],
+      }),
+    };
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({ total: 2, counts }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 2,
+        limit: 25,
+        offset: 0,
+        items,
+      }),
+      getApplication: vi.fn(async (id) => detailById[id]),
+      submitApproval: vi.fn(),
+      getArtifactText: vi.fn(),
+    };
+
+    render(<App client={client} />);
+
+    const detailPane = await screen.findByRole("complementary", {
+      name: "Application detail",
+    });
+    await user.click(within(detailPane).getByRole("tab", { name: "Artifacts" }));
+
+    const warningsRegion = within(detailPane).getByRole("region", {
+      name: "Provenance warnings",
+    });
+    expect(warningsRegion).toHaveTextContent("Provenance check failed");
+    expect(warningsRegion).toHaveTextContent("Invented metric 40% in b1");
+    expect(warningsRegion).toHaveTextContent("Canonical fallback applied");
+    expect(warningsRegion).toHaveTextContent("Fallback bullets: b1");
+    expect(within(detailPane).getByTitle("resume.pdf preview")).toBeInTheDocument();
+
+    // Clean application renders no provenance warning banner
+    await user.click(screen.getByText("Clean Role"));
+    await user.click(
+      await within(detailPane).findByRole("tab", { name: "Artifacts" }),
+    );
+    expect(
+      within(detailPane).queryByRole("region", { name: "Provenance warnings" }),
+    ).not.toBeInTheDocument();
   });
 });

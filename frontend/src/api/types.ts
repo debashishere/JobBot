@@ -154,4 +154,9 @@ export interface CockpitClient {
     decision: ApprovalDecision,
     signal?: AbortSignal,
   ): Promise<ApplicationSummary>;
+  getArtifactText(
+    applicationId: string,
+    artifactName: string,
+    signal?: AbortSignal,
+  ): Promise<string>;
 }

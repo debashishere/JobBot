@@ -80,6 +80,28 @@ export function createCockpitClient(
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
   const fetchImpl = options.fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
 
+  async function throwApiError(response: Response): Promise<never> {
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+    if (isApiErrorEnvelope(body)) {
+      throw new CockpitApiError(
+        response.status,
+        body.error.code,
+        body.error.message,
+        body.error.details ?? {},
+      );
+    }
+    throw new CockpitApiError(
+      response.status,
+      "http_error",
+      response.statusText || `HTTP ${response.status}`,
+    );
+  }
+
   async function requestJson<T>(
     path: string,
     options: {
@@ -101,25 +123,7 @@ export function createCockpitClient(
       signal: options.signal,
     });
     if (!response.ok) {
-      let body: unknown = null;
-      try {
-        body = await response.json();
-      } catch {
-        body = null;
-      }
-      if (isApiErrorEnvelope(body)) {
-        throw new CockpitApiError(
-          response.status,
-          body.error.code,
-          body.error.message,
-          body.error.details ?? {},
-        );
-      }
-      throw new CockpitApiError(
-        response.status,
-        "http_error",
-        response.statusText || `HTTP ${response.status}`,
-      );
+      await throwApiError(response);
     }
     return (await response.json()) as T;
   }
@@ -159,6 +163,24 @@ export function createCockpitClient(
           signal,
         },
       );
+    },
+    async getArtifactText(
+      applicationId: string,
+      artifactName: string,
+      signal?: AbortSignal,
+    ): Promise<string> {
+      const response = await fetchImpl(
+        `${baseUrl}/api/applications/${encodeURIComponent(applicationId)}/artifacts/${encodeURIComponent(artifactName)}`,
+        {
+          method: "GET",
+          headers: { Accept: "text/plain, application/json, */*" },
+          signal,
+        },
+      );
+      if (!response.ok) {
+        await throwApiError(response);
+      }
+      return response.text();
     },
   };
 }
