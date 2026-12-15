@@ -1,0 +1,133 @@
+{
+  "identity": {
+    "full_name": "Alex Rivera",
+    "email": "alex.rivera@example.com",
+    "phone": "+1-555-0142",
+    "location": "San Francisco, CA",
+    "linkedin_url": "https://www.linkedin.com/in/alex-rivera-example",
+    "github_url": "https://github.com/alex-rivera-example",
+    "portfolio_url": "https://alexrivera.example.dev",
+    "other_links": []
+  },
+  "summary": "Backend and systems engineer focused on Python asyncio services, SQLite persistence, and reliable automation pipelines.",
+  "experience": [
+    {
+      "title": "Senior Backend Engineer",
+      "company": "Example Data Systems",
+      "start_date": "2022-04",
+      "end_date": "present",
+      "location": "San Francisco, CA (Hybrid)",
+      "bullets": [
+        {
+          "bullet_id": "exp-eds-1",
+          "text": "Reduced p99 event ingestion latency by 38% across 10M daily records by redesigning asyncio worker batching.",
+          "priority": 10,
+          "tags": ["python", "asyncio", "performance"],
+          "metrics": ["38%", "10M"]
+        },
+        {
+          "bullet_id": "exp-eds-2",
+          "text": "Built deterministic schema migration and crash-recovery checks for local SQLite job queues, eliminating duplicate task execution.",
+          "priority": 9,
+          "tags": ["sqlite", "reliability", "testing"]
+        }
+      ]
+    },
+    {
+      "title": "Software Engineer",
+      "company": "Northwind Cloud",
+      "start_date": "2019-06",
+      "end_date": "2022-03",
+      "location": "Seattle, WA",
+      "bullets": [
+        {
+          "bullet_id": "exp-nc-1",
+          "text": "Delivered Playwright-backed PDF reporting pipelines serving 4,500 monthly enterprise exports with 99.95% reliability.",
+          "priority": 8,
+          "tags": ["playwright", "pdf", "automation"],
+          "metrics": ["4,500", "99.95%"]
+        }
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "name": "LocalQueue",
+      "description": "Single-machine durable asyncio task runner backed by SQLite WAL mode.",
+      "url": "https://github.com/alex-rivera-example/localqueue",
+      "period": "2025",
+      "bullets": [
+        {
+          "bullet_id": "proj-lq-1",
+          "text": "Implemented atomic claim-next queries and audit event logs sustaining 1,200 jobs/sec locally.",
+          "priority": 7,
+          "tags": ["sqlite", "asyncio"],
+          "metrics": ["1,200 jobs/sec"]
+        }
+      ]
+    }
+  ],
+  "education": [
+    {
+      "institution": "State University",
+      "degree": "B.S.",
+      "field_of_study": "Computer Science",
+      "graduation_date": "2019-05",
+      "location": "Seattle, WA",
+      "bullets": [
+        {
+          "bullet_id": "edu-su-1",
+          "text": "Completed senior capstone on deterministic static analysis for build pipelines.",
+          "priority": 2,
+          "tags": ["compilers", "testing"]
+        }
+      ]
+    }
+  ],
+  "skills": [
+    "Python",
+    "asyncio",
+    "SQLite",
+    "Playwright",
+    "HTTPX",
+    "Pytest",
+    "TypeScript"
+  ],
+  "hard_constraints": {
+    "work_modes": ["remote", "hybrid"],
+    "locations": ["San Francisco, CA", "Remote", "United States"],
+    "requires_sponsorship": false,
+    "min_base_salary": 165000,
+    "excluded_companies": ["Example Excluded Corp"],
+    "target_titles": [
+      "Backend Engineer",
+      "Senior Software Engineer",
+      "Staff Software Engineer",
+      "Platform Engineer"
+    ],
+    "excluded_title_keywords": ["intern", "manager", "director"]
+  },
+  "screening_answers": {
+    "work_authorized": true,
+    "requires_sponsorship": false,
+    "notice_period": "2 weeks",
+    "salary_expectation": "185000 USD",
+    "willing_to_relocate": false,
+    "eeo_policy": "decline"
+  },
+  "custom_qa": [
+    {
+      "patterns": [
+        "why do you want to work",
+        "why are you interested in"
+      ],
+      "answer": "I enjoy building dependable backend systems and practical developer tools with clear observability."
+    },
+    {
+      "patterns": [
+        "pronouns"
+      ],
+      "answer": "they/them"
+    }
+  ]
+}
