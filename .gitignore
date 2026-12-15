@@ -1,0 +1,40 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Packaging & distribution
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Test, coverage, lint & typecheck caches
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments & local env secrets
+.venv/
+venv/
+.env
+.env.*
+
+# JobBot local runtime state & private profile/config
+.jobbot/
+jobbot.config.json
+master_profile.json
+
+# TDD runner transient logs, progress & PID files
+.scratch/tdd-runner-logs/
+.scratch/ralph-progress.txt
+.scratch/tdd-runner.pid
+
+# Frontend build & node dependencies
+frontend/node_modules/
+frontend/dist/
+
+# OS / editor artifacts
+.DS_Store
