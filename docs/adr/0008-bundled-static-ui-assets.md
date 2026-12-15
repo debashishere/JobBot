@@ -1,0 +1,3 @@
+# Bundled static UI assets inside Python package
+
+For `jobbot ui` to launch the `Pipeline Cockpit` as a single zero-config local command (`0006`) without requiring a Node dev server at runtime, the FastAPI server needs deterministic access to the compiled SPA bundle regardless of working directory or wheel installation. We decided to keep the React + TypeScript + Vite source under `frontend/` and emit the production bundle into `src/jobbot/ui_static/` (declared as Python package data in `pyproject.toml`), trading committed/compiled static assets inside the Python package for single-command local execution while retaining a Vite `/api` proxy for frontend development.
