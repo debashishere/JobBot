@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import shutil
 from typing import Any
 
@@ -472,3 +473,28 @@ async def test_runs_discover_pipeline_lock_sse_and_handoff_lifecycle(
                         assert payload["status"] == "completed"
                         assert payload["summary"]["submitted"] == 1
                         break
+
+
+def test_ui_serves_bundled_static_spa_alongside_api(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, config = _make_config(tmp_path, monkeypatch)
+    ui_app = create_ui_app(config)
+
+    with TestClient(ui_app) as client:
+        root_res = client.get("/")
+        assert root_res.status_code == 200
+        assert "text/html" in root_res.headers.get("content-type", "")
+        assert '<div id="root"></div>' in root_res.text
+        assert "Pipeline Cockpit" in root_res.text
+
+        asset_paths = re.findall(r'(?:src|href)="(/assets/[^"]+)"', root_res.text)
+        assert asset_paths, "Expected built JS/CSS asset references in bundled index.html"
+        for asset_path in asset_paths:
+            asset_res = client.get(asset_path)
+            assert asset_res.status_code == 200, f"Missing built static asset: {asset_path}"
+
+        queue_res = client.get("/api/queue/status")
+        assert queue_res.status_code == 200
+        assert queue_res.json()["total"] == 0
