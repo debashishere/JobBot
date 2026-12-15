@@ -1,0 +1,70 @@
+{
+  "workspace_dir": ".",
+  "profile_path": "master_profile.example.json",
+  "db_path": ".jobbot/jobbot.sqlite3",
+  "artifacts_dir": ".jobbot/artifacts",
+  "browser_profile_dir": ".jobbot/browser-profile",
+  "max_age_days": 14,
+  "matching": {
+    "min_embedding_similarity": 0.35,
+    "min_fit_score": 0.7,
+    "top_k_bullets": 8
+  },
+  "providers": {
+    "embedding": {
+      "provider": "ollama",
+      "model": "nomic-embed-text",
+      "base_url": "http://localhost:11434",
+      "timeout_seconds": 30.0
+    },
+    "matching": {
+      "provider": "openai",
+      "model": "gpt-4o-mini",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "temperature": 0.0,
+      "max_tokens": 1024,
+      "timeout_seconds": 45.0
+    },
+    "tailoring": {
+      "provider": "anthropic",
+      "model": "claude-3-5-sonnet-latest",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "temperature": 0.2,
+      "max_tokens": 2048,
+      "timeout_seconds": 60.0
+    }
+  },
+  "sources": [
+    {
+      "type": "greenhouse",
+      "board_token": "example-company",
+      "name": "Example Greenhouse",
+      "enabled": true
+    },
+    {
+      "type": "lever",
+      "site": "example-lever",
+      "name": "Example Lever",
+      "enabled": true
+    },
+    {
+      "type": "ashby",
+      "board_name": "example-ashby",
+      "name": "Example Ashby",
+      "enabled": true
+    },
+    {
+      "type": "rss",
+      "feed_url": "https://jobs.example.com/feed.xml",
+      "name": "Example RSS",
+      "enabled": true
+    }
+  ],
+  "auto_approve": {
+    "enabled": false,
+    "allowed_ats": [],
+    "allowed_companies": [],
+    "min_fit_score": 0.85
+  }
+}
