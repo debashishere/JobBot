@@ -14,6 +14,7 @@ interface ApplicationRowProps {
   onSelect?: (applicationId: string) => void;
   onApproval?: (applicationId: string, decision: ApprovalDecision) => void;
   approving?: boolean;
+  onRetrySelect?: (applicationId: string) => void;
 }
 
 export function ApplicationRow({
@@ -22,6 +23,7 @@ export function ApplicationRow({
   onSelect,
   onApproval,
   approving = false,
+  onRetrySelect,
 }: ApplicationRowProps) {
   const sourceWorkMode = application.listing.work_mode
     ? `${application.listing.source} / ${application.listing.work_mode}`
@@ -31,8 +33,10 @@ export function ApplicationRow({
     ? "application-row application-row--selected"
     : "application-row";
 
-  const showInlineActions =
+  const showInlineApproval =
     application.status === "awaiting_approval" && Boolean(onApproval);
+  const showInlineRetry =
+    application.status === "failed" && Boolean(onRetrySelect);
 
   function handleSelect() {
     onSelect?.(application.application_id);
@@ -70,7 +74,7 @@ export function ApplicationRow({
       </span>
       <div className="application-row__status-cell">
         <StatusBadge status={application.status} />
-        {showInlineActions && (
+        {showInlineApproval && (
           <div className="application-row__actions">
             <button
               type="button"
@@ -93,6 +97,20 @@ export function ApplicationRow({
               }}
             >
               Skip
+            </button>
+          </div>
+        )}
+        {showInlineRetry && (
+          <div className="application-row__actions">
+            <button
+              type="button"
+              className="triage-button triage-button--retry"
+              onClick={(event) => {
+                event.stopPropagation();
+                onRetrySelect?.(application.application_id);
+              }}
+            >
+              Retry
             </button>
           </div>
         )}

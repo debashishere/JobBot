@@ -15,6 +15,24 @@ export type ApplicationStatus = (typeof APPLICATION_STATUSES)[number];
 
 export type ApprovalDecision = "approve" | "skip";
 
+export const REQUEUE_SOURCE_STATUSES = ["failed", "submission"] as const;
+
+export type RequeueSourceStatus = (typeof REQUEUE_SOURCE_STATUSES)[number];
+
+export const REQUEUE_TARGET_STATUSES = [
+  "pending_matching",
+  "pending_tailoring",
+  "pending_submission",
+] as const;
+
+export type RequeueTargetStatus = (typeof REQUEUE_TARGET_STATUSES)[number];
+
+export interface RetryApplicationPayload {
+  target_status: RequeueTargetStatus;
+  detail?: string;
+  confirm_submission_requeue?: boolean;
+}
+
 export type QueueStatusCounts = Record<ApplicationStatus, number>;
 
 export interface QueueStatusResponse {
@@ -152,6 +170,11 @@ export interface CockpitClient {
   submitApproval(
     applicationId: string,
     decision: ApprovalDecision,
+    signal?: AbortSignal,
+  ): Promise<ApplicationSummary>;
+  retryApplication(
+    applicationId: string,
+    payload: RetryApplicationPayload,
     signal?: AbortSignal,
   ): Promise<ApplicationSummary>;
   getArtifactText(

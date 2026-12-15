@@ -368,6 +368,17 @@ body {
   color: var(--text-primary);
 }
 
+.triage-button--retry {
+  background: var(--accent-soft-bg);
+  border-color: var(--accent-bg);
+  color: var(--accent-soft-text);
+}
+
+.triage-button--retry:hover:not(:disabled) {
+  background: var(--accent-bg);
+  color: var(--accent-text);
+}
+
 .approval-error {
   margin-bottom: 12px;
   padding: 12px 16px;
@@ -874,4 +885,73 @@ body {
     position: static;
     max-height: none;
   }
+}
+
+.detail-section--recovery {
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+}
+
+.recovery-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.recovery-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recovery-form__label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.recovery-form__select,
+.recovery-form__input {
+  padding: 7px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  font-family: inherit;
+}
+
+.recovery-form__confirm {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--badge-review-bg);
+  color: var(--badge-review-text);
+  font-size: 0.82rem;
+}
+
+.recovery-form__checkbox-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.recovery-form__checkbox {
+  margin-top: 2px;
+}
+
+.recovery-form__error {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--badge-failed-bg);
+  color: var(--badge-failed-text);
+  font-size: 0.825rem;
+}
+
+.recovery-form__actions {
+  display: flex;
+  justify-content: flex-end;
 }

@@ -7,6 +7,7 @@ import type {
   CockpitClient,
   ListApplicationsParams,
   QueueStatusResponse,
+  RetryApplicationPayload,
 } from "./types";
 
 export class CockpitApiError extends Error {
@@ -160,6 +161,20 @@ export function createCockpitClient(
         {
           method: "POST",
           body: { decision },
+          signal,
+        },
+      );
+    },
+    retryApplication(
+      applicationId: string,
+      payload: RetryApplicationPayload,
+      signal?: AbortSignal,
+    ): Promise<ApplicationSummary> {
+      return requestJson<ApplicationSummary>(
+        `/api/applications/${encodeURIComponent(applicationId)}/retry`,
+        {
+          method: "POST",
+          body: payload,
           signal,
         },
       );

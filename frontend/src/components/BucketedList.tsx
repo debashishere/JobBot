@@ -12,6 +12,7 @@ interface BucketedListProps {
   onSelectApp?: (applicationId: string) => void;
   onApproval?: (applicationId: string, decision: ApprovalDecision) => void;
   pendingApprovalIds?: ReadonlySet<string>;
+  onRetrySelect?: (applicationId: string) => void;
   collapsedBuckets?: ReadonlySet<QueueBucketKey>;
   onToggleBucket?: (bucketId: QueueBucketKey) => void;
 }
@@ -22,6 +23,7 @@ export function BucketedList({
   onSelectApp,
   onApproval,
   pendingApprovalIds,
+  onRetrySelect,
   collapsedBuckets: controlledCollapsed,
   onToggleBucket,
 }: BucketedListProps) {
@@ -87,6 +89,7 @@ export function BucketedList({
                     onSelect={onSelectApp}
                     onApproval={onApproval}
                     approving={pendingApprovalIds?.has(application.application_id)}
+                    onRetrySelect={onRetrySelect}
                   />
                 ))}
               </ul>

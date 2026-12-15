@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { CockpitApiError } from "./api/client";
 import type {
   ApplicationDetail,
   ApplicationSummary,
@@ -170,6 +171,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(),
       submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
     };
 
@@ -269,6 +271,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(),
       submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
     };
 
@@ -360,6 +363,7 @@ describe("Pipeline Cockpit App", () => {
       listApplications,
       getApplication: vi.fn(),
       submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
     };
 
@@ -446,6 +450,7 @@ describe("Pipeline Cockpit App", () => {
       listApplications: vi.fn(),
       getApplication: vi.fn(),
       submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
     };
 
@@ -523,6 +528,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication,
       submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
     };
 
@@ -669,6 +675,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn().mockResolvedValue(submittedDetail),
       submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
     };
 
@@ -779,6 +786,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(async (id) => detailById[id]),
       submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
     };
 
@@ -916,6 +924,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(async (id) => allDetails[id]),
       submitApproval,
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
     };
 
@@ -1004,6 +1013,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(),
       submitApproval: vi.fn().mockRejectedValue(new Error("Transition conflict")),
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
     };
 
@@ -1074,6 +1084,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(async (id) => detailById[id]),
       submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn().mockResolvedValue("Cover letter body"),
     };
 
@@ -1192,6 +1203,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn().mockResolvedValue(detail),
       submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
       getArtifactText,
     };
 
@@ -1380,6 +1392,7 @@ describe("Pipeline Cockpit App", () => {
       }),
       getApplication: vi.fn(async (id) => detailById[id]),
       submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
     };
 
@@ -1406,6 +1419,516 @@ describe("Pipeline Cockpit App", () => {
     );
     expect(
       within(detailPane).queryByRole("region", { name: "Provenance warnings" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("exposes inline Retry only on failed rows and recovery form only for failed or submission statuses", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/?bucket=all");
+
+    const counts = makeCounts({
+      awaiting_approval: 1,
+      pending_submission: 1,
+      submission: 1,
+      failed: 1,
+      submitted: 1,
+    });
+    const items = [
+      makeApp({
+        application_id: "app-rev",
+        status: "awaiting_approval",
+        listing: { title: "Review Role", company: "Alpha" } as ApplicationSummary["listing"],
+      }),
+      makeApp({
+        application_id: "app-ready",
+        status: "pending_submission",
+        listing: { title: "Ready Role", company: "Beta" } as ApplicationSummary["listing"],
+      }),
+      makeApp({
+        application_id: "app-sub-stale",
+        status: "submission",
+        listing: { title: "Stale Submit Role", company: "Gamma" } as ApplicationSummary["listing"],
+      }),
+      makeApp({
+        application_id: "app-fail",
+        status: "failed",
+        error: "Playwright timeout",
+        listing: { title: "Failed Role", company: "Delta" } as ApplicationSummary["listing"],
+      }),
+      makeApp({
+        application_id: "app-done",
+        status: "submitted",
+        listing: { title: "Submitted Role", company: "Epsilon" } as ApplicationSummary["listing"],
+      }),
+    ];
+    const detailById: Record<string, ApplicationDetail> = {
+      "app-rev": makeDetail({
+        application_id: "app-rev",
+        status: "awaiting_approval",
+        listing: { title: "Review Role", company: "Alpha" } as ApplicationDetail["listing"],
+      }),
+      "app-ready": makeDetail({
+        application_id: "app-ready",
+        status: "pending_submission",
+        listing: { title: "Ready Role", company: "Beta" } as ApplicationDetail["listing"],
+      }),
+      "app-sub-stale": makeDetail({
+        application_id: "app-sub-stale",
+        status: "submission",
+        listing: { title: "Stale Submit Role", company: "Gamma" } as ApplicationDetail["listing"],
+      }),
+      "app-fail": makeDetail({
+        application_id: "app-fail",
+        status: "failed",
+        error: "Playwright timeout",
+        listing: { title: "Failed Role", company: "Delta" } as ApplicationDetail["listing"],
+      }),
+      "app-done": makeDetail({
+        application_id: "app-done",
+        status: "submitted",
+        listing: { title: "Submitted Role", company: "Epsilon" } as ApplicationDetail["listing"],
+      }),
+    };
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({ total: 5, counts }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 5,
+        limit: 25,
+        offset: 0,
+        items,
+      }),
+      getApplication: vi.fn(async (id) => detailById[id]),
+      submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
+      getArtifactText: vi.fn(),
+    };
+
+    render(<App client={client} />);
+    await screen.findByText("Failed Role");
+
+    // Inline Retry button is rendered ONLY on the failed row
+    const retryButtons = screen.getAllByRole("button", { name: "Retry" });
+    expect(retryButtons).toHaveLength(1);
+    const failedRow = screen.getByText("Failed Role").closest("li");
+    expect(failedRow).not.toBeNull();
+    expect(
+      within(failedRow as HTMLElement).getByRole("button", { name: "Retry" }),
+    ).toBeInTheDocument();
+
+    // Non-eligible rows do NOT expose recovery form when opened
+    await user.click(screen.getByText("Submitted Role"));
+    const detailPane = await screen.findByRole("complementary", {
+      name: "Application detail",
+    });
+    expect(
+      await within(detailPane).findByRole("heading", { name: "Submitted Role" }),
+    ).toBeInTheDocument();
+    expect(
+      within(detailPane).queryByRole("region", { name: "Manual recovery" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByText("Ready Role"));
+    expect(
+      await within(detailPane).findByRole("heading", { name: "Ready Role" }),
+    ).toBeInTheDocument();
+    expect(
+      within(detailPane).queryByRole("region", { name: "Manual recovery" }),
+    ).not.toBeInTheDocument();
+
+    // Clicking inline Retry on the Failed row opens detail pane & focuses target stage selector
+    await user.click(
+      within(failedRow as HTMLElement).getByRole("button", { name: "Retry" }),
+    );
+    expect(
+      await within(detailPane).findByRole("heading", { name: "Failed Role" }),
+    ).toBeInTheDocument();
+    const recoveryRegion = within(detailPane).getByRole("region", {
+      name: "Manual recovery",
+    });
+    const targetSelect = within(recoveryRegion).getByRole("combobox", {
+      name: /Target stage/i,
+    });
+    expect(targetSelect).toHaveFocus();
+    expect(
+      within(recoveryRegion).queryByRole("checkbox"),
+    ).not.toBeInTheDocument();
+
+    // Stale submission row also exposes recovery form in detail pane
+    await user.click(screen.getByText("Stale Submit Role"));
+    expect(
+      await within(detailPane).findByRole("heading", { name: "Stale Submit Role" }),
+    ).toBeInTheDocument();
+    expect(
+      within(detailPane).getByRole("region", { name: "Manual recovery" }),
+    ).toBeInTheDocument();
+  });
+
+  it("retries a failed application with target stage and optional detail note, refreshing counts, list, and audit history", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/?bucket=failed");
+
+    let statusCounts = makeCounts({ failed: 1 });
+    const apps: Record<string, ApplicationSummary> = {
+      "app-fail": makeApp({
+        application_id: "app-fail",
+        status: "failed",
+        error: "PDF rendering crashed",
+        listing: { title: "Failed Tailor Role", company: "Northwind" } as ApplicationSummary["listing"],
+      }),
+    };
+    const details: Record<string, ApplicationDetail> = {
+      "app-fail": makeDetail({
+        application_id: "app-fail",
+        status: "failed",
+        error: "PDF rendering crashed",
+        audit_history: [
+          {
+            stage: "tailoring",
+            status: "failed",
+            detail: "PDF rendering crashed",
+            created_at: "2026-12-15T10:05:00Z",
+          },
+        ],
+        listing: { title: "Failed Tailor Role", company: "Northwind" } as ApplicationDetail["listing"],
+      }),
+    };
+
+    const retryApplication = vi.fn<CockpitClient["retryApplication"]>(
+      async (id, payload) => {
+        apps[id] = {
+          ...apps[id],
+          status: payload.target_status,
+          claimed_by: null,
+          error: null,
+        };
+        details[id] = {
+          ...details[id],
+          status: payload.target_status,
+          claimed_by: null,
+          error: null,
+          audit_history: [
+            ...details[id].audit_history,
+            {
+              stage: null,
+              status: payload.target_status,
+              detail: payload.detail ?? "Manual retry via Pipeline Cockpit",
+              created_at: "2026-12-15T11:15:00Z",
+            },
+          ],
+        };
+        statusCounts = {
+          ...statusCounts,
+          failed: 0,
+          [payload.target_status]: statusCounts[payload.target_status] + 1,
+        };
+        return apps[id];
+      },
+    );
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn(async () => ({
+        total: 1,
+        counts: { ...statusCounts },
+      })),
+      listApplications: vi.fn(async (params) => {
+        const values = Object.values(apps).filter((item) =>
+          params?.statuses?.length ? params.statuses.includes(item.status) : true,
+        );
+        return {
+          total: values.length,
+          limit: 25,
+          offset: 0,
+          items: values,
+        };
+      }),
+      getApplication: vi.fn(async (id) => details[id]),
+      submitApproval: vi.fn(),
+      retryApplication,
+      getArtifactText: vi.fn(),
+    };
+
+    render(<App client={client} />);
+
+    const list = await screen.findByRole("list", { name: "Applications" });
+    await user.click(within(list).getByRole("button", { name: "Retry" }));
+
+    const detailPane = await screen.findByRole("complementary", {
+      name: "Application detail",
+    });
+    expect(
+      within(detailPane).getByRole("status", { name: "Failure details" }),
+    ).toHaveTextContent("PDF rendering crashed");
+
+    const recoveryRegion = within(detailPane).getByRole("region", {
+      name: "Manual recovery",
+    });
+    await user.selectOptions(
+      within(recoveryRegion).getByRole("combobox", { name: /Target stage/i }),
+      "pending_tailoring",
+    );
+    await user.type(
+      within(recoveryRegion).getByRole("textbox", { name: /Detail note/i }),
+      "Retrying after Chromium restart",
+    );
+    await user.click(
+      within(recoveryRegion).getByRole("button", { name: "Retry" }),
+    );
+
+    expect(retryApplication).toHaveBeenCalledWith("app-fail", {
+      target_status: "pending_tailoring",
+      detail: "Retrying after Chromium restart",
+    });
+
+    const bucketsNav = screen.getByRole("navigation", { name: "Queue buckets" });
+    expect(
+      within(bucketsNav).getByRole("button", { name: /Failed/i }),
+    ).toHaveTextContent("0");
+    expect(
+      within(bucketsNav).getByRole("button", { name: /In Progress/i }),
+    ).toHaveTextContent("1");
+
+    expect(
+      within(detailPane).getByText("Pending Tailoring"),
+    ).toBeInTheDocument();
+    expect(
+      within(detailPane).queryByRole("status", { name: "Failure details" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(detailPane).queryByRole("region", { name: "Manual recovery" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(detailPane).getByRole("tab", { name: "History" }));
+    const historyList = within(detailPane).getByRole("list", {
+      name: "Audit history",
+    });
+    expect(historyList).toHaveTextContent("Retrying after Chromium restart");
+    expect(historyList).toHaveTextContent("Pending Tailoring");
+  });
+
+  it("requires explicit ADR-0005 double-submission confirmation before retrying a submission record", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/?bucket=in_progress&app=app-stale");
+
+    let statusCounts = makeCounts({ submission: 1 });
+    const apps: Record<string, ApplicationSummary> = {
+      "app-stale": makeApp({
+        application_id: "app-stale",
+        status: "submission",
+        claimed_by: "submit-worker-1",
+        listing: { title: "Stale Submission Role", company: "Helios" } as ApplicationSummary["listing"],
+      }),
+    };
+    const details: Record<string, ApplicationDetail> = {
+      "app-stale": makeDetail({
+        application_id: "app-stale",
+        status: "submission",
+        claimed_by: "submit-worker-1",
+        audit_history: [
+          {
+            stage: "submission",
+            status: "submission",
+            detail: "submit-worker-1",
+            created_at: "2026-12-15T10:10:00Z",
+          },
+        ],
+        listing: { title: "Stale Submission Role", company: "Helios" } as ApplicationDetail["listing"],
+      }),
+    };
+
+    const retryApplication = vi.fn<CockpitClient["retryApplication"]>(
+      async (id, payload) => {
+        apps[id] = {
+          ...apps[id],
+          status: payload.target_status,
+          claimed_by: null,
+          error: null,
+        };
+        details[id] = {
+          ...details[id],
+          status: payload.target_status,
+          claimed_by: null,
+          error: null,
+          audit_history: [
+            ...details[id].audit_history,
+            {
+              stage: null,
+              status: payload.target_status,
+              detail: payload.detail ?? "Manual retry via Pipeline Cockpit",
+              created_at: "2026-12-15T11:20:00Z",
+            },
+          ],
+        };
+        statusCounts = {
+          ...statusCounts,
+          submission: 0,
+          [payload.target_status]: statusCounts[payload.target_status] + 1,
+        };
+        return apps[id];
+      },
+    );
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn(async () => ({
+        total: 1,
+        counts: { ...statusCounts },
+      })),
+      listApplications: vi.fn(async (params) => {
+        const values = Object.values(apps).filter((item) =>
+          params?.statuses?.length ? params.statuses.includes(item.status) : true,
+        );
+        return {
+          total: values.length,
+          limit: 25,
+          offset: 0,
+          items: values,
+        };
+      }),
+      getApplication: vi.fn(async (id) => details[id]),
+      submitApproval: vi.fn(),
+      retryApplication,
+      getArtifactText: vi.fn(),
+    };
+
+    render(<App client={client} />);
+
+    const detailPane = await screen.findByRole("complementary", {
+      name: "Application detail",
+    });
+    const recoveryRegion = await within(detailPane).findByRole("region", {
+      name: "Manual recovery",
+    });
+
+    expect(
+      within(recoveryRegion).getByRole("combobox", { name: /Target stage/i }),
+    ).toHaveValue("pending_submission");
+
+    const confirmCheckbox = within(recoveryRegion).getByRole("checkbox", {
+      name: /double-submission|confirm/i,
+    });
+    expect(confirmCheckbox).not.toBeChecked();
+
+    const submitButton = within(recoveryRegion).getByRole("button", {
+      name: "Retry",
+    });
+    expect(submitButton).toBeDisabled();
+
+    await user.click(confirmCheckbox);
+    expect(confirmCheckbox).toBeChecked();
+    expect(submitButton).toBeEnabled();
+
+    await user.click(submitButton);
+
+    expect(retryApplication).toHaveBeenCalledWith("app-stale", {
+      target_status: "pending_submission",
+      confirm_submission_requeue: true,
+    });
+
+    const bucketsNav = screen.getByRole("navigation", { name: "Queue buckets" });
+    expect(
+      within(bucketsNav).getByRole("button", { name: /In Progress/i }),
+    ).toHaveTextContent("0");
+    expect(
+      within(bucketsNav).getByRole("button", { name: /Ready to Submit/i }),
+    ).toHaveTextContent("1");
+    expect(
+      within(detailPane).getByText("Pending Submission"),
+    ).toBeInTheDocument();
+
+    await user.click(within(detailPane).getByRole("tab", { name: "History" }));
+    expect(
+      within(detailPane).getByRole("list", { name: "Audit history" }),
+    ).toHaveTextContent("Manual retry via Pipeline Cockpit");
+  });
+
+  it("displays API conflict or validation errors in the recovery form, preserves form state, and clears on successful retry", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/?bucket=failed&app=app-fail");
+
+    let statusCounts = makeCounts({ failed: 1 });
+    const summary = makeApp({
+      application_id: "app-fail",
+      status: "failed",
+      error: "Selector mismatch",
+      listing: { title: "Conflict Role", company: "Northwind" } as ApplicationSummary["listing"],
+    });
+    const detail = makeDetail({
+      application_id: "app-fail",
+      status: "failed",
+      error: "Selector mismatch",
+      listing: { title: "Conflict Role", company: "Northwind" } as ApplicationDetail["listing"],
+    });
+
+    const retryApplication = vi
+      .fn<CockpitClient["retryApplication"]>()
+      .mockRejectedValueOnce(
+        new CockpitApiError(
+          409,
+          "invalid_transition",
+          "Cannot requeue without fresh verification.",
+        ),
+      )
+      .mockImplementationOnce(async (_id, payload) => {
+        statusCounts = makeCounts({ [payload.target_status]: 1 });
+        return {
+          ...summary,
+          status: payload.target_status,
+          error: null,
+        };
+      });
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn(async () => ({
+        total: 1,
+        counts: { ...statusCounts },
+      })),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 1,
+        limit: 25,
+        offset: 0,
+        items: [summary],
+      }),
+      getApplication: vi.fn().mockResolvedValue(detail),
+      submitApproval: vi.fn(),
+      retryApplication,
+      getArtifactText: vi.fn(),
+    };
+
+    render(<App client={client} />);
+
+    const detailPane = await screen.findByRole("complementary", {
+      name: "Application detail",
+    });
+    const recoveryRegion = await within(detailPane).findByRole("region", {
+      name: "Manual recovery",
+    });
+
+    const targetSelect = within(recoveryRegion).getByRole("combobox", {
+      name: /Target stage/i,
+    });
+    const detailInput = within(recoveryRegion).getByRole("textbox", {
+      name: /Detail note/i,
+    });
+    await user.selectOptions(targetSelect, "pending_tailoring");
+    await user.type(detailInput, "Check selector fix");
+    await user.click(
+      within(recoveryRegion).getByRole("button", { name: "Retry" }),
+    );
+
+    const alert = await within(recoveryRegion).findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Cannot requeue without fresh verification.",
+    );
+    expect(targetSelect).toHaveValue("pending_tailoring");
+    expect(detailInput).toHaveValue("Check selector fix");
+
+    await user.click(
+      within(recoveryRegion).getByRole("button", { name: "Retry" }),
+    );
+
+    expect(retryApplication).toHaveBeenCalledTimes(2);
+    expect(
+      within(detailPane).queryByRole("alert"),
     ).not.toBeInTheDocument();
   });
 });

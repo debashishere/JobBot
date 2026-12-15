@@ -284,4 +284,88 @@ describe("createCockpitClient", () => {
       message: "Artifact 'cover_letter.txt' not found for application app-42.",
     });
   });
+
+  it("posts retry request to /api/applications/{id}/retry and parses 409/400 API errors", async () => {
+    const retriedSummary = {
+      application_id: "app-42",
+      status: "pending_submission",
+      claimed_by: null,
+      approval_decision: "approve",
+      error: null,
+      listing: {
+        job_id: "job-42",
+        title: "Staff Backend Engineer",
+        company: "Acme Corp",
+        apply_url: "https://boards.greenhouse.io/acme/jobs/42",
+        posted_at: "2026-12-15T10:00:00Z",
+        source: "greenhouse",
+        location: "Remote",
+        work_mode: "remote",
+        salary_min: null,
+        salary_max: null,
+        currency: null,
+        canonical_key: "url:boards.greenhouse.io/acme/jobs/42",
+      },
+      fit_score: 0.92,
+      embedding_similarity: 0.87,
+      provenance_passed: true,
+      used_fallback: false,
+      ats_adapter: "greenhouse",
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(retriedSummary), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "submission_requeue_confirmation_required",
+              message:
+                "Requeuing a SUBMISSION record requires confirm_submission_requeue=true (ADR 0005).",
+              details: {},
+            },
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const client = createCockpitClient({ fetchFn: fetchMock });
+    const updated = await client.retryApplication("app-42", {
+      target_status: "pending_submission",
+      detail: "Requeued after fixing ATS selector",
+      confirm_submission_requeue: true,
+    });
+
+    expect(updated.status).toBe("pending_submission");
+    expect(updated.error).toBeNull();
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/applications/app-42/retry");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({
+        target_status: "pending_submission",
+        detail: "Requeued after fixing ATS selector",
+        confirm_submission_requeue: true,
+      }),
+    });
+    const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/json");
+
+    await expect(
+      client.retryApplication("app-42", {
+        target_status: "pending_submission",
+      }),
+    ).rejects.toMatchObject({
+      name: "CockpitApiError",
+      status: 409,
+      code: "submission_requeue_confirmation_required",
+      message:
+        "Requeuing a SUBMISSION record requires confirm_submission_requeue=true (ADR 0005).",
+    });
+  });
 });

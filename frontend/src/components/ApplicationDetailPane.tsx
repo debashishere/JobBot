@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
-import type { ApplicationDetail, ApprovalDecision } from "../api/types";
+import type {
+  ApplicationDetail,
+  ApprovalDecision,
+  RetryApplicationPayload,
+} from "../api/types";
+import { isRetryEligible } from "../domain/retry";
 import { ArtifactsViewer, type ArtifactTextFetcher } from "./ArtifactsViewer";
+import { RetryRecoveryForm } from "./RetryRecoveryForm";
 import { StatusBadge } from "./StatusBadge";
 
 type DetailTab = "overview" | "artifacts" | "history";
@@ -51,6 +57,13 @@ interface ApplicationDetailPaneProps {
   onClose: () => void;
   onApproval?: (applicationId: string, decision: ApprovalDecision) => void;
   approving?: boolean;
+  onRetry?: (
+    applicationId: string,
+    payload: RetryApplicationPayload,
+  ) => Promise<void> | void;
+  retrying?: boolean;
+  retryError?: string | null;
+  retryFocusSeq?: number;
   fetchArtifactText: ArtifactTextFetcher;
 }
 
@@ -62,13 +75,17 @@ export function ApplicationDetailPane({
   onClose,
   onApproval,
   approving = false,
+  onRetry,
+  retrying = false,
+  retryError = null,
+  retryFocusSeq = 0,
   fetchArtifactText,
 }: ApplicationDetailPaneProps) {
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
 
   useEffect(() => {
     setActiveTab("overview");
-  }, [applicationId]);
+  }, [applicationId, retryFocusSeq]);
 
   const salaryLabel = detail ? formatSalary(detail.listing) : null;
 
@@ -207,12 +224,22 @@ export function ApplicationDetailPane({
 
           <div className="detail-pane__body">
             {activeTab === "overview" ? (
-              <div
+                <div
                 id="detail-tabpanel-overview"
                 role="tabpanel"
                 aria-labelledby="detail-tab-overview"
                 className="detail-sections"
               >
+                {isRetryEligible(detail.status) && (
+                  <RetryRecoveryForm
+                    applicationId={detail.application_id}
+                    status={detail.status}
+                    focusSeq={retryFocusSeq}
+                    onRetry={onRetry}
+                    retrying={retrying}
+                    errorMessage={retryError}
+                  />
+                )}
                 <section className="detail-section" aria-label="Match Assessment">
                   <h3 className="detail-section__heading">Match Assessment</h3>
                   {detail.match_assessment ? (

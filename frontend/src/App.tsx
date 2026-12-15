@@ -6,6 +6,7 @@ import type {
   ApprovalDecision,
   CockpitClient,
   QueueStatusResponse,
+  RetryApplicationPayload,
 } from "./api/types";
 import { ApplicationDetailPane } from "./components/ApplicationDetailPane";
 import { ApplicationRow } from "./components/ApplicationRow";
@@ -91,6 +92,17 @@ export default function App({ client: providedClient }: AppProps) {
     ReadonlySet<string>
   >(() => new Set());
   const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [pendingRetryIds, setPendingRetryIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [retryError, setRetryError] = useState<{
+    appId: string;
+    message: string;
+  } | null>(null);
+  const [retryFocusRequest, setRetryFocusRequest] = useState<{
+    appId: string;
+    seq: number;
+  } | null>(null);
 
   const mountedRef = useRef<boolean>(true);
   useEffect(() => {
@@ -283,6 +295,45 @@ export default function App({ client: providedClient }: AppProps) {
     [items, activeBucket, collapsedBuckets],
   );
 
+  const refreshAfterMutation = useCallback(
+    async (applicationId: string) => {
+      const statuses = activeBucket ? bucketStatuses(activeBucket) : [];
+      const trimmedQ = searchQuery.trim();
+      const trimmedSource = sourceFilter.trim();
+
+      const [freshStatus, freshPage, freshDetail] = await Promise.all([
+        client.getQueueStatus().catch(() => null),
+        client
+          .listApplications({
+            statuses: statuses.length > 0 ? statuses : undefined,
+            q: trimmedQ || undefined,
+            source: trimmedSource || undefined,
+            limit: DEFAULT_PAGE_LIMIT,
+            offset,
+          })
+          .catch(() => null),
+        selectedAppId === applicationId
+          ? client.getApplication(applicationId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (!mountedRef.current) {
+        return;
+      }
+      if (freshStatus) {
+        setQueueStatus(freshStatus);
+      }
+      if (freshPage) {
+        setItems(freshPage.items);
+        setTotalItems(freshPage.total);
+      }
+      if (freshDetail && selectedAppId === applicationId) {
+        setSelectedDetail(freshDetail);
+      }
+    },
+    [client, activeBucket, searchQuery, sourceFilter, offset, selectedAppId],
+  );
+
   const handleApproval = useCallback(
     async (applicationId: string, decision: ApprovalDecision) => {
       if (pendingApprovalIds.has(applicationId)) {
@@ -334,39 +385,7 @@ export default function App({ client: providedClient }: AppProps) {
             : prev,
         );
 
-        const statuses = activeBucket ? bucketStatuses(activeBucket) : [];
-        const trimmedQ = searchQuery.trim();
-        const trimmedSource = sourceFilter.trim();
-
-        const [freshStatus, freshPage, freshDetail] = await Promise.all([
-          client.getQueueStatus().catch(() => null),
-          client
-            .listApplications({
-              statuses: statuses.length > 0 ? statuses : undefined,
-              q: trimmedQ || undefined,
-              source: trimmedSource || undefined,
-              limit: DEFAULT_PAGE_LIMIT,
-              offset,
-            })
-            .catch(() => null),
-          selectedAppId === applicationId
-            ? client.getApplication(applicationId).catch(() => null)
-            : Promise.resolve(null),
-        ]);
-
-        if (!mountedRef.current) {
-          return;
-        }
-        if (freshStatus) {
-          setQueueStatus(freshStatus);
-        }
-        if (freshPage) {
-          setItems(freshPage.items);
-          setTotalItems(freshPage.total);
-        }
-        if (freshDetail && selectedAppId === applicationId) {
-          setSelectedDetail(freshDetail);
-        }
+        await refreshAfterMutation(applicationId);
       } catch (err) {
         if (!mountedRef.current) {
           return;
@@ -386,14 +405,100 @@ export default function App({ client: providedClient }: AppProps) {
         }
       }
     },
+    [client, pendingApprovalIds, activeBucket, refreshAfterMutation],
+  );
+
+  const handleRetry = useCallback(
+    async (applicationId: string, payload: RetryApplicationPayload) => {
+      if (pendingRetryIds.has(applicationId)) {
+        return;
+      }
+      const previousStatus =
+        selectedDetail?.application_id === applicationId
+          ? selectedDetail.status
+          : items.find((item) => item.application_id === applicationId)?.status;
+
+      setRetryError((prev) =>
+        prev?.appId === applicationId ? null : prev,
+      );
+      setPendingRetryIds((prev) => {
+        const next = new Set(prev);
+        next.add(applicationId);
+        return next;
+      });
+      try {
+        const updated = await client.retryApplication(applicationId, payload);
+        if (!mountedRef.current) {
+          return;
+        }
+
+        setQueueStatus((prev) => {
+          if (!prev) {
+            return prev;
+          }
+          const nextCounts = { ...prev.counts };
+          if (previousStatus && nextCounts[previousStatus] > 0) {
+            nextCounts[previousStatus] -= 1;
+          }
+          nextCounts[updated.status] = (nextCounts[updated.status] ?? 0) + 1;
+          return { ...prev, counts: nextCounts };
+        });
+
+        const activeStatuses = activeBucket ? bucketStatuses(activeBucket) : [];
+        const remainsInBucket =
+          activeStatuses.length === 0 || activeStatuses.includes(updated.status);
+        setItems((prev) =>
+          remainsInBucket
+            ? prev.map((item) =>
+                item.application_id === applicationId ? updated : item,
+              )
+            : prev.filter((item) => item.application_id !== applicationId),
+        );
+        if (!remainsInBucket) {
+          setTotalItems((prev) => Math.max(0, prev - 1));
+        }
+
+        setSelectedDetail((prev) =>
+          prev && prev.application_id === applicationId
+            ? {
+                ...prev,
+                status: updated.status,
+                claimed_by: updated.claimed_by,
+                error: updated.error,
+                approval_decision: updated.approval_decision,
+              }
+            : prev,
+        );
+
+        await refreshAfterMutation(applicationId);
+      } catch (err) {
+        if (!mountedRef.current) {
+          return;
+        }
+        setRetryError({
+          appId: applicationId,
+          message:
+            err instanceof Error
+              ? err.message
+              : "Failed to requeue application.",
+        });
+      } finally {
+        if (mountedRef.current) {
+          setPendingRetryIds((prev) => {
+            const next = new Set(prev);
+            next.delete(applicationId);
+            return next;
+          });
+        }
+      }
+    },
     [
       client,
-      pendingApprovalIds,
+      pendingRetryIds,
+      selectedDetail,
+      items,
       activeBucket,
-      searchQuery,
-      sourceFilter,
-      offset,
-      selectedAppId,
+      refreshAfterMutation,
     ],
   );
 
@@ -461,6 +566,14 @@ export default function App({ client: providedClient }: AppProps) {
       return next;
     });
   }
+
+  const handleRetrySelect = useCallback((applicationId: string) => {
+    setSelectedAppId(applicationId);
+    setRetryFocusRequest((prev) => ({
+      appId: applicationId,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, []);
 
   const fetchArtifactText = useCallback(
     (applicationId: string, artifactName: string, signal?: AbortSignal) =>
@@ -543,6 +656,7 @@ export default function App({ client: providedClient }: AppProps) {
               onSelectApp={setSelectedAppId}
               onApproval={handleApproval}
               pendingApprovalIds={pendingApprovalIds}
+              onRetrySelect={handleRetrySelect}
               collapsedBuckets={collapsedBuckets}
               onToggleBucket={toggleCollapsedBucket}
             />
@@ -557,6 +671,7 @@ export default function App({ client: providedClient }: AppProps) {
                     onSelect={setSelectedAppId}
                     onApproval={handleApproval}
                     approving={pendingApprovalIds.has(application.application_id)}
+                    onRetrySelect={handleRetrySelect}
                   />
                 ))}
               </ul>
@@ -587,6 +702,16 @@ export default function App({ client: providedClient }: AppProps) {
             onClose={() => setSelectedAppId(null)}
             onApproval={handleApproval}
             approving={pendingApprovalIds.has(selectedAppId)}
+            onRetry={handleRetry}
+            retrying={pendingRetryIds.has(selectedAppId)}
+            retryError={
+              retryError?.appId === selectedAppId ? retryError.message : null
+            }
+            retryFocusSeq={
+              retryFocusRequest?.appId === selectedAppId
+                ? retryFocusRequest.seq
+                : 0
+            }
             fetchArtifactText={fetchArtifactText}
           />
         )}
