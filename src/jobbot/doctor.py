@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
+import logging
 from pathlib import Path
 import shutil
 import sqlite3
@@ -37,6 +38,8 @@ from jobbot.config import (
 from jobbot.discovery import JobSpyNotInstalledError, probe_source
 from jobbot.profile import ProfileValidationError, load_master_profile
 from jobbot.providers import ProviderError, build_embedding_provider, build_llm_client
+
+logger = logging.getLogger(__name__)
 
 
 _QUEUE_CORE_COLUMNS: frozenset[str] = frozenset(
@@ -427,6 +430,7 @@ def _check_sqlite_state(config: JobBotConfig) -> tuple[DoctorCheck, DoctorCheck]
             emb_check = _check_embedding_schema(conn, tables, config.providers.embedding)
             return queue_check, emb_check
     except (sqlite3.DatabaseError, OSError) as exc:
+        logger.warning("Doctor SQLite check failed at %s: %s", db_path, exc, exc_info=True)
         err = f"SQLite database unreadable or corrupt at {db_path}: {exc}"
         remed = "Verify `db_path` points to a valid SQLite file or move the corrupted file aside."
         return (
@@ -451,6 +455,7 @@ async def _check_chromium(
             remediation="Run `playwright install chromium` (or `./scripts/install-chromium.sh`).",
         )
     except Exception as exc:
+        logger.exception("Doctor Chromium check failed unexpectedly: %s", exc)
         return DoctorCheck(
             name="chromium",
             status=CheckStatus.FAIL,
@@ -680,6 +685,13 @@ async def _probe_sources(
             )
             continue
         except Exception as exc:
+            logger.exception(
+                "Doctor source probe failed for %s (%s): %s",
+                label,
+                src_cfg.type,
+                exc,
+                extra={"source": label},
+            )
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             checks.append(
                 DoctorCheck(

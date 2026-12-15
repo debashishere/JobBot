@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
+import logging
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -27,6 +29,11 @@ from jobbot.queue import DurableJobQueue
 
 BrowserContextProvider = Callable[..., AbstractAsyncContextManager[Any]]
 _HANDOFF_PROMPT = "Complete manually in browser, then choose ([s]ubmitted / s[k]ip / [f]ail): "
+logger = logging.getLogger(__name__)
+
+
+def _default_input(message: str) -> str:
+    return input(message)
 
 
 class ATSSubmissionStatus(StrEnum):
@@ -79,7 +86,7 @@ class HumanHandoffController:
     def __init__(
         self,
         *,
-        prompt: Callable[[str], str] = input,
+        prompt: Callable[[str], str] = _default_input,
         output: Callable[[str], None] = print,
     ) -> None:
         self._prompt = prompt
@@ -347,7 +354,7 @@ async def submit_applications(
     worker_id: str = "submission-worker",
     handoff_controller: HumanHandoffController | None = None,
     handoff_handler: HandoffHandler | None = None,
-    prompt: Callable[[str], str] = input,
+    prompt: Callable[[str], str] = _default_input,
     output: Callable[[str], None] = print,
     browser_context_provider: BrowserContextProvider | None = None,
 ) -> SubmissionRunSummary:
@@ -374,6 +381,15 @@ async def submit_applications(
     ) -> HandoffDecision:
         if handoff_handler is not None:
             return await handoff_handler(
+                app,
+                reason=reason,
+                missing_fields=missing_fields,
+                current_url=current_url,
+                mode=mode,
+            )
+        if getattr(controller, "_prompt", None) in {_default_input, input}:
+            return await asyncio.to_thread(
+                controller.request_intervention,
                 app,
                 reason=reason,
                 missing_fields=missing_fields,
@@ -412,10 +428,20 @@ async def submit_applications(
             apply_url = application.listing.apply_url
             adapter = active_registry.resolve(apply_url)
             if adapter is None:
+                err_msg = f"unsupported_ats: no registered ATS adapter for {apply_url}"
+                logger.error(
+                    "Submission failed for application %s: %s",
+                    application.application_id,
+                    err_msg,
+                    extra={
+                        "application_id": application.application_id,
+                        "stage": Stage.SUBMISSION.value,
+                    },
+                )
                 await queue.fail_stage(
                     application.application_id,
                     stage=Stage.SUBMISSION,
-                    error=f"unsupported_ats: no registered ATS adapter for {apply_url}",
+                    error=err_msg,
                 )
                 failed_count += 1
                 unsupported_count += 1
@@ -431,10 +457,19 @@ async def submit_applications(
                         f"Application {application.application_id} is not approved for submission"
                     )
             except Exception as exc:
+                logger.exception(
+                    "Submission pre-check failed for application %s: %s",
+                    application.application_id,
+                    exc,
+                    extra={
+                        "application_id": application.application_id,
+                        "stage": Stage.SUBMISSION.value,
+                    },
+                )
                 await queue.fail_stage(
                     application.application_id,
                     stage=Stage.SUBMISSION,
-                    error=str(exc),
+                    error=str(exc) or type(exc).__name__,
                 )
                 failed_count += 1
                 continue
@@ -445,6 +480,15 @@ async def submit_applications(
                         provider(browser_profile_dir, headless=headless)
                     )
                 except ChromiumNotInstalledError as exc:
+                    logger.error(
+                        "Chromium missing during submission of application %s: %s",
+                        application.application_id,
+                        exc,
+                        extra={
+                            "application_id": application.application_id,
+                            "stage": Stage.SUBMISSION.value,
+                        },
+                    )
                     await queue.fail_stage(
                         application.application_id,
                         stage=Stage.SUBMISSION,
@@ -452,10 +496,19 @@ async def submit_applications(
                     )
                     raise
                 except Exception as exc:
+                    logger.exception(
+                        "Failed to open browser context for application %s: %s",
+                        application.application_id,
+                        exc,
+                        extra={
+                            "application_id": application.application_id,
+                            "stage": Stage.SUBMISSION.value,
+                        },
+                    )
                     await queue.fail_stage(
                         application.application_id,
                         stage=Stage.SUBMISSION,
-                        error=str(exc),
+                        error=str(exc) or type(exc).__name__,
                     )
                     failed_count += 1
                     break
@@ -539,6 +592,15 @@ async def submit_applications(
                         )
                         skipped_count += 1
                     else:
+                        logger.error(
+                            "Submission handoff failed for application %s: %s",
+                            application.application_id,
+                            reason,
+                            extra={
+                                "application_id": application.application_id,
+                                "stage": Stage.SUBMISSION.value,
+                            },
+                        )
                         await queue.fail_stage(
                             application.application_id,
                             stage=Stage.SUBMISSION,
@@ -590,24 +652,58 @@ async def submit_applications(
                     )
                     skipped_count += 1
                 else:
+                    err_msg = (
+                        result.error
+                        or result.handoff_reason
+                        or f"Unexpected submission status: {result.status}"
+                    )
+                    logger.error(
+                        "Submission %s failed for application %s: %s",
+                        adapter.adapter_name,
+                        application.application_id,
+                        err_msg,
+                        extra={
+                            "application_id": application.application_id,
+                            "stage": Stage.SUBMISSION.value,
+                        },
+                    )
                     await queue.fail_stage(
                         application.application_id,
                         stage=Stage.SUBMISSION,
-                        error=result.error
-                        or result.handoff_reason
-                        or f"Unexpected submission status: {result.status}",
+                        error=err_msg,
                     )
                     failed_count += 1
             except Exception as exc:
+                logger.exception(
+                    "Submission raised %s for application %s: %s",
+                    type(exc).__name__,
+                    application.application_id,
+                    exc,
+                    extra={
+                        "application_id": application.application_id,
+                        "stage": Stage.SUBMISSION.value,
+                    },
+                )
                 await queue.fail_stage(
                     application.application_id,
                     stage=Stage.SUBMISSION,
-                    error=str(exc),
+                    error=str(exc) or type(exc).__name__,
                 )
                 failed_count += 1
             finally:
                 if page is not None:
-                    await page.close()
+                    try:
+                        await page.close()
+                    except Exception:
+                        logger.warning(
+                            "Failed to close submission page for application %s",
+                            application.application_id,
+                            exc_info=True,
+                            extra={
+                                "application_id": application.application_id,
+                                "stage": Stage.SUBMISSION.value,
+                            },
+                        )
 
     return SubmissionRunSummary(
         claimed=claimed_count,
@@ -642,7 +738,7 @@ async def submit_from_config(
     registry: ATSSubmitterRegistry | None = None,
     handoff_controller: HumanHandoffController | None = None,
     handoff_handler: HandoffHandler | None = None,
-    prompt: Callable[[str], str] = input,
+    prompt: Callable[[str], str] = _default_input,
     output: Callable[[str], None] = print,
     browser_context_provider: BrowserContextProvider | None = None,
 ) -> SubmissionRunSummary:

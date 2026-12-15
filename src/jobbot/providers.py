@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 from collections.abc import Sequence
@@ -25,6 +26,7 @@ _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*\n(.*?)\n```\s*$", re.DOTALL | re.
 _RETRY_BASE_DELAY_SECONDS = 0.5
 _MAX_TRANSIENT_RETRIES = 2
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+logger = logging.getLogger(__name__)
 
 
 class ProviderError(RuntimeError):
@@ -123,19 +125,41 @@ async def _post_json(
                         delay = min(max(float(retry_after), 0.0), 10.0)
                     except ValueError:
                         pass
+                logger.warning(
+                    "%s transient HTTP %s (attempt %d/%d); retrying in %.2fs",
+                    provider_label,
+                    status_code,
+                    attempt + 1,
+                    _MAX_TRANSIENT_RETRIES + 1,
+                    delay,
+                )
                 if delay > 0:
                     await asyncio.sleep(delay)
                 continue
-            raise _format_http_status_error(exc, provider_label) from exc
+            err = _format_http_status_error(exc, provider_label)
+            logger.error("%s", err)
+            raise err from exc
         except httpx.HTTPError as exc:
             if attempt < _MAX_TRANSIENT_RETRIES:
                 delay = _RETRY_BASE_DELAY_SECONDS * (2**attempt)
+                logger.warning(
+                    "%s transport error (%s, attempt %d/%d); retrying in %.2fs",
+                    provider_label,
+                    type(exc).__name__,
+                    attempt + 1,
+                    _MAX_TRANSIENT_RETRIES + 1,
+                    delay,
+                )
                 if delay > 0:
                     await asyncio.sleep(delay)
                 continue
-            raise ProviderError(f"{provider_label} request failed: {exc}") from exc
+            err = ProviderError(f"{provider_label} request failed: {exc}")
+            logger.error("%s", err, exc_info=True)
+            raise err from exc
         except ValueError as exc:
-            raise ProviderError(f"{provider_label} response was not valid JSON: {exc}") from exc
+            err = ProviderError(f"{provider_label} response was not valid JSON: {exc}")
+            logger.error("%s", err)
+            raise err from exc
     raise ProviderError(f"{provider_label} request failed after retries")
 
 

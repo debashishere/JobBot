@@ -544,7 +544,7 @@ async def evaluate_from_config(
         active_client = (
             http_client
             if http_client is not None
-            else await stack.enter_async_context(httpx.AsyncClient())
+            else await stack.enter_async_context(httpx.AsyncClient(follow_redirects=True))
         )
         queue = DurableJobQueue(config.db_path)
         await queue.open(recover_stale=False)

@@ -91,9 +91,14 @@ class EmbeddingStore:
                 return
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(self._db_path, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL;")
-            _ensure_schema(conn)
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=5000;")
+                conn.execute("PRAGMA journal_mode=WAL;")
+                _ensure_schema(conn)
+            except Exception:
+                conn.close()
+                raise
             self._conn = conn
 
     async def close(self) -> None:

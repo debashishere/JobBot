@@ -876,6 +876,16 @@ class DiscoveryRunner:
             except JobSpyNotInstalledError:
                 raise
             except Exception as exc:
+                logger.exception(
+                    "Discovery source %s (%s) failed: %s",
+                    source.source_name,
+                    source.source_type,
+                    exc,
+                    extra={
+                        "source": source.source_name,
+                        "stage": "discovery",
+                    },
+                )
                 return (), f"{type(exc).__name__}: {exc}"
             return listings, None
 

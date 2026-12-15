@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+import logging
 from pathlib import Path
+import sys
 from typing import Any, Protocol
 
 from jobbot.pdf import (
@@ -22,6 +24,32 @@ _INSTALL_HINT = (
     "Install dependencies (`pip install -e .`) and run `playwright install chromium` "
     "(or `./scripts/install-chromium.sh`)."
 )
+logger = logging.getLogger(__name__)
+
+
+async def _safe_close_async(resource: Any, label: str, *, active_exc: BaseException | None) -> None:
+    try:
+        await resource.close()
+    except Exception:
+        logger.warning("Failed to close %s during teardown", label, exc_info=True)
+        if active_exc is None:
+            raise
+
+
+async def _safe_exit_playwright(
+    cm: AbstractAsyncContextManager[PlaywrightLike],
+    *,
+    active_exc: BaseException | None,
+) -> None:
+    try:
+        if active_exc is not None:
+            await cm.__aexit__(type(active_exc), active_exc, active_exc.__traceback__)
+        else:
+            await cm.__aexit__(None, None, None)
+    except Exception:
+        logger.warning("Failed to exit Playwright context during teardown", exc_info=True)
+        if active_exc is None:
+            raise
 
 
 class ChromiumNotInstalledError(RuntimeError):
@@ -132,7 +160,7 @@ async def check_chromium_available(
             raise ChromiumNotInstalledError(f"{_INSTALL_HINT} ({exc})") from exc
         raise
     finally:
-        await cm.__aexit__(None, None, None)
+        await _safe_exit_playwright(cm, active_exc=sys.exc_info()[1])
 
 
 class HeadlessChromiumSession:
@@ -156,7 +184,7 @@ class HeadlessChromiumSession:
                 await set_viewport(printable_viewport_size(PageSize.LETTER, _DEFAULT_MARGIN_INCHES))
             yield PlaywrightPageAdapter(page)
         finally:
-            await page.close()
+            await _safe_close_async(page, "Playwright PDF page", active_exc=sys.exc_info()[1])
 
 
 def _translate_launch_error(exc: Exception) -> Exception:
@@ -187,11 +215,14 @@ async def open_headless_chromium(
 
         yield HeadlessChromiumSession(browser)
     finally:
+        active_exc = sys.exc_info()[1]
         try:
             if browser is not None:
-                await browser.close()
+                await _safe_close_async(
+                    browser, "headless Chromium browser", active_exc=active_exc
+                )
         finally:
-            await cm.__aexit__(None, None, None)
+            await _safe_exit_playwright(cm, active_exc=active_exc or sys.exc_info()[1])
 
 
 @asynccontextmanager
@@ -225,8 +256,11 @@ async def open_persistent_browser_context(
 
         yield context
     finally:
+        active_exc = sys.exc_info()[1]
         try:
             if context is not None:
-                await context.close()
+                await _safe_close_async(
+                    context, "persistent Chromium context", active_exc=active_exc
+                )
         finally:
-            await cm.__aexit__(None, None, None)
+            await _safe_exit_playwright(cm, active_exc=active_exc or sys.exc_info()[1])

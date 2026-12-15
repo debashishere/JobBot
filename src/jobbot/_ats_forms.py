@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 import re
 from typing import Any
@@ -10,6 +11,15 @@ from typing import Any
 from jobbot.models import SubmissionMode
 from jobbot.profile import CandidateIdentity, resolve_screening_question
 from jobbot.submission import ATSSubmissionResult, ATSSubmissionStatus, SubmissionRequest
+
+logger = logging.getLogger(__name__)
+
+
+def _log_wait_error(context: str, exc: Exception) -> None:
+    if isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower() or "timeout" in str(exc).lower():
+        logger.debug("%s timed out: %s", context, exc)
+    else:
+        logger.warning("%s failed unexpectedly: %s", context, exc, exc_info=True)
 
 
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -527,8 +537,8 @@ async def ensure_form_hydrated(
         combined = f"{form_selectors}, {trigger_selectors}"
         try:
             await page.locator(combined).first.wait_for(state="attached", timeout=timeout_ms)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_wait_error("ensure_form_hydrated(combined)", exc)
         if await form.count() > 0:
             return
         apply_trigger = page.locator(trigger_selectors).first
@@ -537,13 +547,13 @@ async def ensure_form_hydrated(
             await page.wait_for_load_state("domcontentloaded")
             try:
                 await form.wait_for(state="attached", timeout=timeout_ms)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_wait_error("ensure_form_hydrated(post-trigger)", exc)
             return
     try:
         await form.wait_for(state="attached", timeout=timeout_ms)
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_wait_error("ensure_form_hydrated(form)", exc)
 
 
 async def find_submit_locator(page: Any, preferred_selectors: tuple[str, ...]) -> Any | None:
@@ -572,7 +582,8 @@ async def submit_and_await_outcome(page: Any, submit_button: Any) -> None:
     ).first
     try:
         await outcome_locator.wait_for(state="visible", timeout=5000)
-    except Exception:
+    except Exception as exc:
+        _log_wait_error("submit_and_await_outcome(wait_for)", exc)
         await page.wait_for_load_state("domcontentloaded")
 
 

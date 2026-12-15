@@ -40,6 +40,7 @@ def test_root_help_lists_all_pipeline_subcommands() -> None:
         "retry",
         "doctor",
         "eval",
+        "ui",
     }
 
 

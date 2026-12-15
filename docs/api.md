@@ -2,7 +2,7 @@
 
 This document specifies the local HTTP + Server-Sent Events (SSE) API contract for **JobBot's** `Pipeline Cockpit` (`jobbot ui`), grounded in the existing Python domain models and queue primitives in `src/jobbot/` and [ADR 0006](adr/0006-react-vite-spa-with-fastapi.md) / [ADR 0007](adr/0007-in-process-single-run-sse.md).
 
-> **Implementation Status:** The CLI/pipeline backend (`discover`, `run`, `eval`, `review`, `submit`, `status`, `show`, `retry`, `doctor`) is implemented and verified. The FastAPI/Starlette server (`jobbot ui`) and `/api/*` endpoints specified below are **not yet implemented**.
+> **Implementation Status:** The CLI/pipeline backend (`discover`, `run`, `eval`, `review`, `submit`, `status`, `show`, `retry`, `doctor`) and the FastAPI/Starlette HTTP/SSE backend (`jobbot ui`, `src/jobbot/ui_server.py`) are implemented and verified. The React/Vite `Pipeline Cockpit` SPA bundle (`frontend/` -> `src/jobbot/ui_static/`) is not yet built.
 
 ---
 

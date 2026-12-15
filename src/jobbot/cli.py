@@ -1,11 +1,12 @@
 """Shared Typer CLI router and subcommand registration hooks for JobBot."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 import json
+import logging
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn, TypeVar
 
 import typer
 
@@ -23,6 +24,14 @@ from jobbot.evaluation import (
     evaluate_from_config,
     format_evaluation_report,
 )
+from jobbot.logs import (
+    configure_logging,
+    flush_logging,
+    install_asyncio_exception_handler,
+    record_crash,
+    record_issue,
+    resolve_logs_dir,
+)
 from jobbot.models import ApplicationStatus, SubmissionMode
 from jobbot.ops import (
     format_application_details,
@@ -36,6 +45,10 @@ from jobbot.profile import ProfileValidationError
 from jobbot.providers import ProviderError
 from jobbot.review import review_from_config
 from jobbot.submission import format_submission_summary, submit_from_config
+from jobbot.ui_server import create_ui_app, is_loopback_host
+
+
+T = TypeVar("T")
 
 
 SUBCOMMAND_DESCRIPTIONS: dict[str, str] = {
@@ -48,6 +61,7 @@ SUBCOMMAND_DESCRIPTIONS: dict[str, str] = {
     "retry": "Explicitly requeue a FAILED or inspected stale SUBMISSION application.",
     "doctor": "Validate config, Master Profile, SQLite schema, and runtime health.",
     "eval": "Run bounded isolated sandbox evaluation and emit a golden metrics report.",
+    "ui": "Start the local loopback Pipeline Cockpit HTTP/SSE backend.",
 }
 
 SUBCOMMAND_NAMES: tuple[str, ...] = tuple(SUBCOMMAND_DESCRIPTIONS.keys())
@@ -138,6 +152,15 @@ def create_app() -> typer.Typer:
             sandbox_dir=sandbox_dir,
             sandbox_db=sandbox_db,
         )
+        configure_logging(
+            resolve_logs_dir(
+                config_path=config,
+                db_path=db_path,
+                sandbox_dir=sandbox_dir,
+                sandbox_db=sandbox_db,
+            ),
+            command=ctx.invoked_subcommand,
+        )
 
     for name, description in SUBCOMMAND_DESCRIPTIONS.items():
         root.command(name=name, help=description)(_make_placeholder(name, description))
@@ -167,34 +190,99 @@ def register_command(
     cli_app.command(name=name, help=help or SUBCOMMAND_DESCRIPTIONS[name])(handler)
 
 
-def _load_cli_config(ctx: typer.Context) -> JobBotConfig:
+def _exit_with_issue(
+    message: str,
+    *,
+    command: str,
+    code: int = 2,
+    exc: BaseException | None = None,
+) -> NoReturn:
+    record_issue(message, logger_name="jobbot.cli", command=command, exc=exc)
+    flush_logging()
+    typer.echo(message, err=True)
+    raise typer.Exit(code=code) from exc
+
+
+def _run_cli_async(
+    coro: Coroutine[Any, Any, T],
+    *,
+    command: str,
+    error_map: Mapping[type[Exception], tuple[str | Callable[[Exception], str], int]] | None = None,
+) -> T:
+    started = False
+
+    async def _runner() -> T:
+        nonlocal started
+        started = True
+        install_asyncio_exception_handler(asyncio.get_running_loop())
+        return await coro
+
+    try:
+        return asyncio.run(_runner())
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        if not started:
+            coro.close()
+        if error_map:
+            for exc_type, (formatter, exit_code) in error_map.items():
+                if isinstance(exc, exc_type):
+                    msg = formatter(exc) if callable(formatter) else f"{formatter}: {exc}"
+                    _exit_with_issue(msg, command=command, code=exit_code, exc=exc)
+        record_crash(
+            f"Unhandled crash in `{command}`: {exc}",
+            logger_name="jobbot.cli",
+            command=command,
+            exc=exc,
+        )
+        flush_logging()
+        typer.echo(f"Unexpected error in `{command}`: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except BaseException:
+        if not started:
+            coro.close()
+        raise
+    finally:
+        flush_logging()
+
+
+def _load_cli_config(ctx: typer.Context, *, command: str | None = None) -> JobBotConfig:
     cli_ctx = ctx.obj
     if not isinstance(cli_ctx, CliContext):
         cli_ctx = CliContext()
+    cmd_name = command or (ctx.info_name if ctx.info_name else "jobbot")
     try:
-        return cli_ctx.load_config()
+        config = cli_ctx.load_config()
     except ConfigValidationError as exc:
-        typer.echo(f"Configuration error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
+        _exit_with_issue(f"Configuration error: {exc}", command=cmd_name, code=2, exc=exc)
+    configure_logging(resolve_logs_dir(config), command=cmd_name)
+    return config
 
 
 def _discover_command(ctx: typer.Context) -> None:
     """Poll configured Job Sources and enqueue normalized Job Listings."""
-    config = _load_cli_config(ctx)
-    try:
-        report = asyncio.run(discover_from_config(config))
-    except JobSpyNotInstalledError as exc:
-        typer.echo(f"JobSpy error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
+    config = _load_cli_config(ctx, command="discover")
+    report = _run_cli_async(
+        discover_from_config(config),
+        command="discover",
+        error_map={JobSpyNotInstalledError: ("JobSpy error", 2)},
+    )
     typer.echo(format_discovery_report(report))
     if report.sources and report.total_errors == len(report.sources):
+        record_issue(
+            f"All {len(report.sources)} discovery sources failed.",
+            logger_name="jobbot.cli",
+            command="discover",
+            stage="discovery",
+        )
+        flush_logging()
         raise typer.Exit(code=1)
 
 
 def _review_command(ctx: typer.Context) -> None:
     """Interactively review and approve/skip AWAITING_APPROVAL applications."""
-    config = _load_cli_config(ctx)
-    asyncio.run(review_from_config(config, output=typer.echo))
+    config = _load_cli_config(ctx, command="review")
+    _run_cli_async(review_from_config(config, output=typer.echo), command="review")
 
 
 def _submit_command(
@@ -223,24 +311,22 @@ def _submit_command(
     ] = False,
 ) -> None:
     """Run Stage.SUBMISSION against approved applications in Playwright."""
-    config = _load_cli_config(ctx)
+    config = _load_cli_config(ctx, command="submit")
     mode = SubmissionMode.STOP_BEFORE_SUBMIT if stop_before_submit else SubmissionMode.LIVE
-    try:
-        summary = asyncio.run(
-            submit_from_config(
-                config,
-                mode=mode,
-                headless=headless,
-                limit=limit,
-                output=typer.echo,
-            )
-        )
-    except ProfileValidationError as exc:
-        typer.echo(f"Profile error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-    except ChromiumNotInstalledError as exc:
-        typer.echo(f"Browser error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
+    summary = _run_cli_async(
+        submit_from_config(
+            config,
+            mode=mode,
+            headless=headless,
+            limit=limit,
+            output=typer.echo,
+        ),
+        command="submit",
+        error_map={
+            ProfileValidationError: ("Profile error", 2),
+            ChromiumNotInstalledError: ("Browser error", 2),
+        },
+    )
     typer.echo(format_submission_summary(summary))
 
 
@@ -263,27 +349,21 @@ def _run_command(
     ] = None,
 ) -> None:
     """Execute recovery, discovery, embedding sync, matching, and tailoring."""
-    config = _load_cli_config(ctx)
-    try:
-        summary = asyncio.run(
-            run_pipeline_from_config(
-                config,
-                skip_discover=skip_discover,
-                limit=limit,
-            )
-        )
-    except ProfileValidationError as exc:
-        typer.echo(f"Profile error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-    except ChromiumNotInstalledError as exc:
-        typer.echo(f"Browser error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-    except ProviderError as exc:
-        typer.echo(f"Provider error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-    except JobSpyNotInstalledError as exc:
-        typer.echo(f"JobSpy error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
+    config = _load_cli_config(ctx, command="run")
+    summary = _run_cli_async(
+        run_pipeline_from_config(
+            config,
+            skip_discover=skip_discover,
+            limit=limit,
+        ),
+        command="run",
+        error_map={
+            ProfileValidationError: ("Profile error", 2),
+            ChromiumNotInstalledError: ("Browser error", 2),
+            ProviderError: ("Provider error", 2),
+            JobSpyNotInstalledError: ("JobSpy error", 2),
+        },
+    )
     typer.echo(format_pipeline_summary(summary))
 
 
@@ -318,8 +398,11 @@ def _status_command(
 ) -> None:
     """Inspect Durable Job Queue counts and filter applications by status."""
     parsed_status = _parse_application_status(status) if status is not None else None
-    config = _load_cli_config(ctx)
-    report = asyncio.run(status_from_config(config, status=parsed_status, limit=limit))
+    config = _load_cli_config(ctx, command="status")
+    report = _run_cli_async(
+        status_from_config(config, status=parsed_status, limit=limit),
+        command="status",
+    )
     typer.echo(format_queue_status(report))
 
 
@@ -331,12 +414,14 @@ def _show_command(
     ],
 ) -> None:
     """Display full audit history, artifacts, and details for one application."""
-    config = _load_cli_config(ctx)
-    try:
-        application = asyncio.run(show_from_config(config, application_id))
-    except KeyError as exc:
-        typer.echo(f"Application not found: {application_id}", err=True)
-        raise typer.Exit(code=1) from exc
+    config = _load_cli_config(ctx, command="show")
+    application = _run_cli_async(
+        show_from_config(config, application_id),
+        command="show",
+        error_map={
+            KeyError: (lambda _exc: f"Application not found: {application_id}", 1),
+        },
+    )
     typer.echo(format_application_details(application))
 
 
@@ -371,24 +456,22 @@ def _retry_command(
 ) -> None:
     """Explicitly requeue a FAILED or inspected stale SUBMISSION application."""
     target_status = _parse_application_status(to)
-    config = _load_cli_config(ctx)
-    try:
-        result = asyncio.run(
-            retry_from_config(
-                config,
-                application_id,
-                target_status,
-                detail=detail,
-                yes=yes,
-                output=typer.echo,
-            )
-        )
-    except KeyError as exc:
-        typer.echo(f"Application not found: {application_id}", err=True)
-        raise typer.Exit(code=1) from exc
-    except ValueError as exc:
-        typer.echo(f"Retry error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
+    config = _load_cli_config(ctx, command="retry")
+    result = _run_cli_async(
+        retry_from_config(
+            config,
+            application_id,
+            target_status,
+            detail=detail,
+            yes=yes,
+            output=typer.echo,
+        ),
+        command="retry",
+        error_map={
+            KeyError: (lambda _exc: f"Application not found: {application_id}", 1),
+            ValueError: ("Retry error", 2),
+        },
+    )
     if result.cancelled:
         raise typer.Exit(code=1)
 
@@ -414,23 +497,30 @@ def _doctor_command(
     cli_ctx = ctx.obj
     if not isinstance(cli_ctx, CliContext):
         cli_ctx = CliContext()
-    try:
-        report = asyncio.run(
-            doctor_from_config_path(
-                cli_ctx.config_path,
-                db_path=cli_ctx.db_path,
-                artifacts_dir=cli_ctx.artifacts_dir,
-                sandbox_dir=cli_ctx.sandbox_dir,
-                sandbox_db=cli_ctx.sandbox_db,
-                check_providers=check_providers,
-                check_sources=check_sources,
-            )
-        )
-    except ConfigValidationError as exc:
-        typer.echo(f"Configuration error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
+    report = _run_cli_async(
+        doctor_from_config_path(
+            cli_ctx.config_path,
+            db_path=cli_ctx.db_path,
+            artifacts_dir=cli_ctx.artifacts_dir,
+            sandbox_dir=cli_ctx.sandbox_dir,
+            sandbox_db=cli_ctx.sandbox_db,
+            check_providers=check_providers,
+            check_sources=check_sources,
+        ),
+        command="doctor",
+        error_map={ConfigValidationError: ("Configuration error", 2)},
+    )
     typer.echo(format_doctor_report(report))
     if report.has_failures:
+        failed_names = ", ".join(
+            check.name for check in report.checks if check.status.value == "fail"
+        )
+        record_issue(
+            f"Doctor reported {report.fail_count} failed check(s): {failed_names}",
+            logger_name="jobbot.cli",
+            command="doctor",
+        )
+        flush_logging()
         raise typer.Exit(code=report.exit_code)
 
 
@@ -511,8 +601,7 @@ def _eval_command(
             sandbox_db=effective_sandbox_db,
         )
     except ConfigValidationError as exc:
-        typer.echo(f"Configuration error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
+        _exit_with_issue(f"Configuration error: {exc}", command="eval", code=2, exc=exc)
 
     if (
         cli_ctx.db_path is None
@@ -522,40 +611,70 @@ def _eval_command(
     ):
         config = config.with_overrides(sandbox_dir=default_eval_sandbox_dir(config.workspace_dir))
 
+    configure_logging(resolve_logs_dir(config), command="eval")
+
     output_report_path = report_json if report_json is not None else default_eval_report_path(config)
     per_source_limit = None if skip_discover else limit
     stage_limit = limit if skip_discover else None
 
-    try:
-        report = asyncio.run(
-            evaluate_from_config(
-                config,
-                per_source_limit=per_source_limit,
-                skip_discover=skip_discover,
-                limit=stage_limit,
-                dry_run_submit=dry_run_submit,
-                headless_submit=headless,
-                report_json_path=output_report_path,
-            )
-        )
-    except ProfileValidationError as exc:
-        typer.echo(f"Profile error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-    except ChromiumNotInstalledError as exc:
-        typer.echo(f"Browser error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-    except ProviderError as exc:
-        typer.echo(f"Provider error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-    except JobSpyNotInstalledError as exc:
-        typer.echo(f"JobSpy error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
+    report = _run_cli_async(
+        evaluate_from_config(
+            config,
+            per_source_limit=per_source_limit,
+            skip_discover=skip_discover,
+            limit=stage_limit,
+            dry_run_submit=dry_run_submit,
+            headless_submit=headless,
+            report_json_path=output_report_path,
+        ),
+        command="eval",
+        error_map={
+            ProfileValidationError: ("Profile error", 2),
+            ChromiumNotInstalledError: ("Browser error", 2),
+            ProviderError: ("Provider error", 2),
+            JobSpyNotInstalledError: ("JobSpy error", 2),
+        },
+    )
 
     if json_output:
         typer.echo(json.dumps(report.to_dict(), indent=2))
     else:
         typer.echo(format_evaluation_report(report))
         typer.echo(f"Report JSON: {output_report_path}")
+
+
+def _ui_command(
+    ctx: typer.Context,
+    host: Annotated[
+        str,
+        typer.Option(
+            "--host",
+            help="Loopback bind host (127.0.0.1, localhost, or ::1).",
+        ),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option(
+            "--port",
+            min=1,
+            max=65535,
+            help="TCP port to bind the local Pipeline Cockpit server.",
+        ),
+    ] = 8765,
+) -> None:
+    """Start the local loopback Pipeline Cockpit HTTP/SSE backend."""
+    if not is_loopback_host(host):
+        _exit_with_issue(
+            f"Refusing non-loopback host {host!r}; `jobbot ui` only binds to loopback (127.0.0.1, localhost, ::1).",
+            command="ui",
+            code=2,
+        )
+    config = _load_cli_config(ctx, command="ui")
+    import uvicorn
+
+    ui_app = create_ui_app(config)
+    typer.echo(f"Starting JobBot Pipeline Cockpit backend on http://{host}:{port}")
+    uvicorn.run(ui_app, host=host, port=port, log_level="warning")
 
 
 register_command("discover", _discover_command)
@@ -567,3 +686,4 @@ register_command("show", _show_command)
 register_command("retry", _retry_command)
 register_command("doctor", _doctor_command)
 register_command("eval", _eval_command)
+register_command("ui", _ui_command)

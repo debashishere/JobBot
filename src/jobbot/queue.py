@@ -192,12 +192,19 @@ class DurableJobQueue:
                 return
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(self._db_path, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA foreign_keys=ON;")
-            _ensure_schema(conn)
-            if recover_stale:
-                recovered = _recover_stale_claims_sync(conn, detail="Recovered stale claim on startup")
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=5000;")
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA foreign_keys=ON;")
+                _ensure_schema(conn)
+                if recover_stale:
+                    recovered = _recover_stale_claims_sync(
+                        conn, detail="Recovered stale claim on startup"
+                    )
+            except Exception:
+                conn.close()
+                raise
             self._conn = conn
         if recovered:
             await self._notify_listeners(*(_transition_event_from_app(app) for app in recovered))
@@ -278,7 +285,7 @@ class DurableJobQueue:
                 ).fetchone()
                 application = _load_application(conn, row)
             except Exception:
-                conn.rollback()
+                _safe_rollback(conn)
                 raise
         await self._notify_listeners(
             QueueTransitionEvent(
@@ -339,7 +346,7 @@ class DurableJobQueue:
                 conn.commit()
                 application = _load_application(conn, row) if row is not None else None
             except Exception:
-                conn.rollback()
+                _safe_rollback(conn)
                 raise
         if application is not None:
             await self._notify_listeners(
@@ -399,7 +406,7 @@ class DurableJobQueue:
                 conn.commit()
                 application = _load_application(conn, row)
             except Exception:
-                conn.rollback()
+                _safe_rollback(conn)
                 raise
         await self._notify_listeners(
             QueueTransitionEvent(
@@ -448,7 +455,7 @@ class DurableJobQueue:
                 conn.commit()
                 application = _load_application(conn, row)
             except Exception:
-                conn.rollback()
+                _safe_rollback(conn)
                 raise
         await self._notify_listeners(
             QueueTransitionEvent(
@@ -501,7 +508,7 @@ class DurableJobQueue:
                 conn.commit()
                 application = _load_application(conn, row)
             except Exception:
-                conn.rollback()
+                _safe_rollback(conn)
                 raise
         await self._notify_listeners(
             QueueTransitionEvent(
@@ -717,7 +724,7 @@ class DurableJobQueue:
                 conn.commit()
                 application = _load_application(conn, row)
             except Exception:
-                conn.rollback()
+                _safe_rollback(conn)
                 raise
         await self._notify_listeners(
             QueueTransitionEvent(
@@ -730,6 +737,14 @@ class DurableJobQueue:
             )
         )
         return application
+
+
+def _safe_rollback(conn: sqlite3.Connection) -> None:
+    try:
+        if conn.in_transaction:
+            conn.rollback()
+    except sqlite3.Error:
+        logger.warning("SQLite rollback failed during error handling", exc_info=True)
 
 
 def _normalize_status_values(
@@ -830,7 +845,7 @@ def _recover_stale_claims_sync(conn: sqlite3.Connection, detail: str) -> list[Ap
             recovered_ids.append(app_id)
         conn.commit()
     except Exception:
-        conn.rollback()
+        _safe_rollback(conn)
         raise
 
     if not recovered_ids:

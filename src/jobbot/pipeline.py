@@ -7,6 +7,8 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+import logging
+import sys
 import time
 
 import httpx
@@ -35,6 +37,8 @@ from jobbot.providers import (
 from jobbot.queue import DurableJobQueue
 from jobbot.runtime import PipelineRuntime, StageResult
 from jobbot.tailoring import PdfSessionProvider, build_tailoring_handler
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +78,9 @@ class LazyPdfSessionProvider:
             yield page_session
 
     async def aclose(self) -> None:
-        await self._stack.aclose()
+        async with self._lock:
+            self._session = None
+            await self._stack.aclose()
 
 
 _LazyPdfSessionProvider = LazyPdfSessionProvider
@@ -234,8 +240,14 @@ async def execute_pipeline_run(
         )
         await runtime.run_until_idle()
     finally:
+        active_exc = sys.exc_info()[1]
         if lazy_browser is not None:
-            await lazy_browser.aclose()
+            try:
+                await lazy_browser.aclose()
+            except Exception:
+                logger.warning("Failed to close lazy Chromium PDF session", exc_info=True)
+                if active_exc is None:
+                    raise
 
     status_counts = await queue.count_by_status()
     awaiting_approval = status_counts[ApplicationStatus.AWAITING_APPROVAL]
@@ -350,7 +362,7 @@ async def run_pipeline_from_config(
         active_client = (
             http_client
             if http_client is not None
-            else await stack.enter_async_context(httpx.AsyncClient())
+            else await stack.enter_async_context(httpx.AsyncClient(follow_redirects=True))
         )
         queue = DurableJobQueue(config.db_path)
         await queue.open(recover_stale=False)

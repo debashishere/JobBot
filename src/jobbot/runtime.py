@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+import logging
 from jobbot.models import Application, ApplicationStatus, Stage, StagePayload
 from jobbot.queue import DurableJobQueue
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,12 +123,31 @@ class PipelineRuntime:
                 try:
                     result = await handler(application)
                 except asyncio.CancelledError:
+                    logger.warning(
+                        "Stage %s cancelled while processing application %s",
+                        stage.value,
+                        application.application_id,
+                        extra={
+                            "application_id": application.application_id,
+                            "stage": stage.value,
+                        },
+                    )
                     raise
                 except Exception as exc:
+                    logger.exception(
+                        "Stage %s failed for application %s: %s",
+                        stage.value,
+                        application.application_id,
+                        exc,
+                        extra={
+                            "application_id": application.application_id,
+                            "stage": stage.value,
+                        },
+                    )
                     await self._queue.fail_stage(
                         application.application_id,
                         stage=stage,
-                        error=str(exc),
+                        error=str(exc) or type(exc).__name__,
                     )
                 else:
                     try:
@@ -137,16 +159,43 @@ class PipelineRuntime:
                             detail=result.audit_detail,
                         )
                     except asyncio.CancelledError:
+                        logger.warning(
+                            "Stage %s cancelled during complete_stage for application %s",
+                            stage.value,
+                            application.application_id,
+                            extra={
+                                "application_id": application.application_id,
+                                "stage": stage.value,
+                            },
+                        )
                         raise
                     except Exception as complete_exc:
+                        logger.exception(
+                            "complete_stage failed for stage %s application %s: %s",
+                            stage.value,
+                            application.application_id,
+                            complete_exc,
+                            extra={
+                                "application_id": application.application_id,
+                                "stage": stage.value,
+                            },
+                        )
                         try:
                             await self._queue.fail_stage(
                                 application.application_id,
                                 stage=stage,
-                                error=str(complete_exc),
+                                error=str(complete_exc) or type(complete_exc).__name__,
                             )
                         except Exception:
-                            pass
+                            logger.exception(
+                                "Fallback fail_stage also failed for stage %s application %s",
+                                stage.value,
+                                application.application_id,
+                                extra={
+                                    "application_id": application.application_id,
+                                    "stage": stage.value,
+                                },
+                            )
                         raise
             finally:
                 self._in_flight -= 1
