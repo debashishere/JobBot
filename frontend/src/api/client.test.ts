@@ -368,4 +368,217 @@ describe("createCockpitClient", () => {
         "Requeuing a SUBMISSION record requires confirm_submission_requeue=true (ADR 0005).",
     });
   });
+
+  it("fetches /api/health and triggers discover, pipeline, submit, and eval runs while surfacing 409 run_in_progress", async () => {
+    const healthPayload = {
+      status: "ok",
+      active_run: {
+        run_id: "run_20261215_001",
+        kind: "submit",
+        started_at: "2026-12-15T18:00:00Z",
+        pending_handoff: {
+          run_id: "run_20261215_001",
+          application_id: "app-77",
+          title: "Backend Engineer",
+          company: "Acme Corp",
+          current_url: "https://boards.greenhouse.io/acme/jobs/77",
+          reason: "captcha",
+          missing_fields: [],
+          mode: "live",
+        },
+      },
+      pending_handoff: {
+        run_id: "run_20261215_001",
+        application_id: "app-77",
+        title: "Backend Engineer",
+        company: "Acme Corp",
+        current_url: "https://boards.greenhouse.io/acme/jobs/77",
+        reason: "captcha",
+        missing_fields: [],
+        mode: "live",
+      },
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(healthPayload), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ run_id: "run_disc", kind: "discover" }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ run_id: "run_pipe", kind: "pipeline" }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ run_id: "run_sub", kind: "submit" }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ run_id: "run_eval", kind: "eval" }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "run_in_progress",
+              message: "Another pipeline run (pipeline) is already active.",
+              details: {
+                active_run: {
+                  run_id: "run_pipe",
+                  kind: "pipeline",
+                  started_at: "2026-12-15T18:01:00Z",
+                  pending_handoff: null,
+                },
+              },
+            },
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const client = createCockpitClient({ fetchFn: fetchMock });
+
+    const health = await client.getHealth();
+    expect(health).toEqual(healthPayload);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/health");
+
+    const disc = await client.startDiscoverRun({ per_source_limit: 5 });
+    expect(disc).toEqual({ run_id: "run_disc", kind: "discover" });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/runs/discover");
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ per_source_limit: 5 }),
+    });
+
+    const pipe = await client.startPipelineRun({ skip_discover: true, limit: 10 });
+    expect(pipe).toEqual({ run_id: "run_pipe", kind: "pipeline" });
+    expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/runs/pipeline");
+    expect(fetchMock.mock.calls[2]?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ skip_discover: true, limit: 10 }),
+    });
+
+    const sub = await client.startSubmitRun({
+      mode: "stop_before_submit",
+      limit: 3,
+      headless: false,
+    });
+    expect(sub).toEqual({ run_id: "run_sub", kind: "submit" });
+    expect(fetchMock.mock.calls[3]?.[0]).toBe("/api/runs/submit");
+    expect(fetchMock.mock.calls[3]?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({
+        mode: "stop_before_submit",
+        limit: 3,
+        headless: false,
+      }),
+    });
+
+    const ev = await client.startEvalRun({
+      limit: 2,
+      skip_discover: false,
+      dry_run_submit: true,
+      headless: true,
+    });
+    expect(ev).toEqual({ run_id: "run_eval", kind: "eval" });
+    expect(fetchMock.mock.calls[4]?.[0]).toBe("/api/runs/eval");
+    expect(fetchMock.mock.calls[4]?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({
+        limit: 2,
+        skip_discover: false,
+        dry_run_submit: true,
+        headless: true,
+      }),
+    });
+
+    await expect(client.startDiscoverRun({})).rejects.toMatchObject({
+      name: "CockpitApiError",
+      status: 409,
+      code: "run_in_progress",
+      message: "Another pipeline run (pipeline) is already active.",
+      details: {
+        active_run: {
+          run_id: "run_pipe",
+          kind: "pipeline",
+          started_at: "2026-12-15T18:01:00Z",
+          pending_handoff: null,
+        },
+      },
+    });
+  });
+
+  it("posts handoff resolution to /api/runs/current/handoff and parses 409 no_pending_handoff", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            run_id: "run_sub",
+            application_id: "app-77",
+            decision: "submitted",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "no_pending_handoff",
+              message: "No pending handoff for application app-77.",
+              details: {},
+            },
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const client = createCockpitClient({ fetchFn: fetchMock });
+    const result = await client.resolveHandoff({
+      application_id: "app-77",
+      decision: "submitted",
+    });
+
+    expect(result).toEqual({
+      run_id: "run_sub",
+      application_id: "app-77",
+      decision: "submitted",
+    });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/runs/current/handoff");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({
+        application_id: "app-77",
+        decision: "submitted",
+      }),
+    });
+
+    await expect(
+      client.resolveHandoff({
+        application_id: "app-77",
+        decision: "skip",
+      }),
+    ).rejects.toMatchObject({
+      name: "CockpitApiError",
+      status: 409,
+      code: "no_pending_handoff",
+      message: "No pending handoff for application app-77.",
+    });
+  });
 });

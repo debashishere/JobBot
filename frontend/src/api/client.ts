@@ -5,9 +5,17 @@ import type {
   ApplicationSummary,
   ApprovalDecision,
   CockpitClient,
+  DiscoverRunPayload,
+  EvalRunPayload,
+  HandoffResolvePayload,
+  HandoffResolveResponse,
+  HealthResponse,
   ListApplicationsParams,
+  PipelineRunPayload,
   QueueStatusResponse,
   RetryApplicationPayload,
+  RunAcceptedResponse,
+  SubmitRunPayload,
 } from "./types";
 
 export class CockpitApiError extends Error {
@@ -196,6 +204,59 @@ export function createCockpitClient(
         await throwApiError(response);
       }
       return response.text();
+    },
+    getHealth(signal?: AbortSignal): Promise<HealthResponse> {
+      return requestJson<HealthResponse>("/api/health", { signal });
+    },
+    startDiscoverRun(
+      payload: DiscoverRunPayload = {},
+      signal?: AbortSignal,
+    ): Promise<RunAcceptedResponse> {
+      return requestJson<RunAcceptedResponse>("/api/runs/discover", {
+        method: "POST",
+        body: payload,
+        signal,
+      });
+    },
+    startPipelineRun(
+      payload: PipelineRunPayload = {},
+      signal?: AbortSignal,
+    ): Promise<RunAcceptedResponse> {
+      return requestJson<RunAcceptedResponse>("/api/runs/pipeline", {
+        method: "POST",
+        body: payload,
+        signal,
+      });
+    },
+    startSubmitRun(
+      payload: SubmitRunPayload = {},
+      signal?: AbortSignal,
+    ): Promise<RunAcceptedResponse> {
+      return requestJson<RunAcceptedResponse>("/api/runs/submit", {
+        method: "POST",
+        body: payload,
+        signal,
+      });
+    },
+    startEvalRun(
+      payload: EvalRunPayload = {},
+      signal?: AbortSignal,
+    ): Promise<RunAcceptedResponse> {
+      return requestJson<RunAcceptedResponse>("/api/runs/eval", {
+        method: "POST",
+        body: payload,
+        signal,
+      });
+    },
+    resolveHandoff(
+      payload: HandoffResolvePayload,
+      signal?: AbortSignal,
+    ): Promise<HandoffResolveResponse> {
+      return requestJson<HandoffResolveResponse>("/api/runs/current/handoff", {
+        method: "POST",
+        body: payload,
+        signal,
+      });
     },
   };
 }

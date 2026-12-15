@@ -1,6 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { CockpitApiError } from "./api/client";
 import type {
@@ -119,9 +119,104 @@ function makeDetail(
   };
 }
 
+function makeRunClientDefaults(): Pick<
+  CockpitClient,
+  | "getHealth"
+  | "startDiscoverRun"
+  | "startPipelineRun"
+  | "startSubmitRun"
+  | "startEvalRun"
+  | "resolveHandoff"
+> {
+  return {
+    getHealth: vi.fn().mockResolvedValue({
+      status: "ok",
+      active_run: null,
+      pending_handoff: null,
+    }),
+    startDiscoverRun: vi.fn(),
+    startPipelineRun: vi.fn(),
+    startSubmitRun: vi.fn(),
+    startEvalRun: vi.fn(),
+    resolveHandoff: vi.fn(),
+  };
+}
+
+function installStubEventSource() {
+  const instances: Array<{
+    url: string;
+    readyState: number;
+    onopen: ((ev: Event) => void) | null;
+    onerror: ((ev: Event) => void) | null;
+    emitOpen: () => void;
+    emitError: (readyState: number) => void;
+    emitEvent: (type: string, data: unknown) => void;
+  }> = [];
+
+  class StubEventSource {
+    readonly url: string;
+    readyState = 0;
+    onopen: ((ev: Event) => void) | null = null;
+    onerror: ((ev: Event) => void) | null = null;
+    private listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
+
+    constructor(url: string) {
+      this.url = url;
+      instances.push(this);
+    }
+
+    addEventListener(type: string, listener: (ev: MessageEvent) => void): void {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(listener);
+    }
+
+    removeEventListener(type: string, listener: (ev: MessageEvent) => void): void {
+      this.listeners.get(type)?.delete(listener);
+    }
+
+    close(): void {
+      this.readyState = 2;
+    }
+
+    emitOpen(): void {
+      act(() => {
+        this.readyState = 1;
+        this.onopen?.(new Event("open"));
+      });
+    }
+
+    emitError(readyState: number): void {
+      act(() => {
+        this.readyState = readyState;
+        this.onerror?.(new Event("error"));
+      });
+    }
+
+    emitEvent(type: string, data: unknown): void {
+      act(() => {
+        const event = new MessageEvent(type, { data: JSON.stringify(data) });
+        for (const listener of this.listeners.get(type) ?? []) {
+          listener(event);
+        }
+      });
+    }
+  }
+
+  vi.stubGlobal("EventSource", StubEventSource);
+  return instances;
+}
+
 describe("Pipeline Cockpit App", () => {
   beforeEach(() => {
     window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("loads queue counts, renders all 6 Queue Bucket chips plus All, defaults to Needs Review when awaiting_approval > 0, and renders scannable rows", async () => {
@@ -173,6 +268,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -273,6 +369,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -365,6 +462,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -452,6 +550,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -530,6 +629,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -677,6 +777,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -788,6 +889,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -926,6 +1028,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval,
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -1015,6 +1118,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn().mockRejectedValue(new Error("Transition conflict")),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -1086,6 +1190,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn().mockResolvedValue("Cover letter body"),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -1205,6 +1310,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText,
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -1394,6 +1500,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -1502,6 +1609,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication: vi.fn(),
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -1646,6 +1754,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication,
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -1788,6 +1897,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication,
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -1892,6 +2002,7 @@ describe("Pipeline Cockpit App", () => {
       submitApproval: vi.fn(),
       retryApplication,
       getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
     };
 
     render(<App client={client} />);
@@ -1929,6 +2040,623 @@ describe("Pipeline Cockpit App", () => {
     expect(retryApplication).toHaveBeenCalledTimes(2);
     expect(
       within(detailPane).queryByRole("alert"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders top-bar Discover, Pipeline, Submit, and Eval controls with safe Submit defaults and a Run Options popover", async () => {
+    const user = userEvent.setup();
+    const sseInstances = installStubEventSource();
+    const startDiscoverRun = vi
+      .fn<CockpitClient["startDiscoverRun"]>()
+      .mockResolvedValue({ run_id: "run_disc_1", kind: "discover" });
+    const startPipelineRun = vi
+      .fn<CockpitClient["startPipelineRun"]>()
+      .mockResolvedValue({ run_id: "run_pipe_1", kind: "pipeline" });
+    const startSubmitRun = vi
+      .fn<CockpitClient["startSubmitRun"]>()
+      .mockResolvedValue({ run_id: "run_sub_1", kind: "submit" });
+    const startEvalRun = vi
+      .fn<CockpitClient["startEvalRun"]>()
+      .mockResolvedValue({ run_id: "run_eval_1", kind: "eval" });
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({
+        total: 0,
+        counts: makeCounts(),
+      }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 0,
+        limit: 25,
+        offset: 0,
+        items: [],
+      }),
+      getApplication: vi.fn(),
+      submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
+      getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
+      startDiscoverRun,
+      startPipelineRun,
+      startSubmitRun,
+      startEvalRun,
+    };
+
+    render(<App client={client} />);
+
+    const runControls = await screen.findByRole("region", {
+      name: "Run controls",
+    });
+    expect(
+      within(runControls).getByRole("button", { name: "Discover" }),
+    ).toBeInTheDocument();
+    expect(
+      within(runControls).getByRole("button", { name: "Pipeline" }),
+    ).toBeInTheDocument();
+    expect(
+      within(runControls).getByRole("button", { name: "Submit" }),
+    ).toBeInTheDocument();
+    expect(
+      within(runControls).getByRole("button", { name: "Eval" }),
+    ).toBeInTheDocument();
+
+    // Default Submit uses safe stop_before_submit + headless: false without confirmation
+    await user.click(
+      within(runControls).getByRole("button", { name: "Submit" }),
+    );
+    expect(startSubmitRun).toHaveBeenCalledWith({
+      mode: "stop_before_submit",
+      limit: null,
+      headless: false,
+    });
+    sseInstances[0].emitEvent("run_finished", {
+      run_id: "run_sub_1",
+      kind: "submit",
+      status: "completed",
+      summary: { claimed: 0, submitted: 0, pre_submit_paused: 0, skipped: 0, failed: 0 },
+      error: null,
+    });
+
+    // Open Run Options popover and configure options
+    await user.click(
+      within(runControls).getByRole("button", { name: /Run options/i }),
+    );
+    const popover = screen.getByRole("region", { name: "Run options" });
+
+    expect(
+      within(popover).getByRole("combobox", { name: /Submit mode/i }),
+    ).toHaveValue("stop_before_submit");
+    expect(
+      within(popover).getByRole("checkbox", { name: /Headless/i }),
+    ).not.toBeChecked();
+
+    await user.type(
+      within(popover).getByRole("spinbutton", { name: /Per-source limit/i }),
+      "5",
+    );
+    await user.type(
+      within(popover).getByRole("spinbutton", { name: /^Limit$/i }),
+      "3",
+    );
+    await user.click(
+      within(popover).getByRole("checkbox", { name: /Skip discover/i }),
+    );
+    await user.click(
+      within(popover).getByRole("checkbox", { name: /Headless/i }),
+    );
+    await user.click(
+      within(popover).getByRole("checkbox", { name: /Dry-run submit/i }),
+    );
+
+    await user.click(
+      within(runControls).getByRole("button", { name: "Discover" }),
+    );
+    expect(startDiscoverRun).toHaveBeenCalledWith({ per_source_limit: 5 });
+    sseInstances[0].emitEvent("run_finished", {
+      run_id: "run_disc_1",
+      kind: "discover",
+      status: "completed",
+      summary: { total_discovered: 0, total_enqueued: 0, total_deduplicated: 0, total_filtered_stale: 0 },
+      error: null,
+    });
+
+    await user.click(
+      within(runControls).getByRole("button", { name: "Pipeline" }),
+    );
+    expect(startPipelineRun).toHaveBeenCalledWith({
+      skip_discover: true,
+      limit: 3,
+    });
+    sseInstances[0].emitEvent("run_finished", {
+      run_id: "run_pipe_1",
+      kind: "pipeline",
+      status: "completed",
+      summary: { matched: 0, tailored: 0, awaiting_approval: 0, auto_approved: 0 },
+      error: null,
+    });
+
+    await user.click(
+      within(runControls).getByRole("button", { name: "Eval" }),
+    );
+    expect(startEvalRun).toHaveBeenCalledWith({
+      limit: 3,
+      skip_discover: true,
+      dry_run_submit: true,
+      headless: true,
+    });
+  });
+
+  it("requires explicit confirmation before triggering live submission", async () => {
+    const user = userEvent.setup();
+    const startSubmitRun = vi
+      .fn<CockpitClient["startSubmitRun"]>()
+      .mockResolvedValue({ run_id: "run_live_1", kind: "submit" });
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({
+        total: 0,
+        counts: makeCounts(),
+      }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 0,
+        limit: 25,
+        offset: 0,
+        items: [],
+      }),
+      getApplication: vi.fn(),
+      submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
+      getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
+      startSubmitRun,
+    };
+
+    render(<App client={client} />);
+
+    const runControls = await screen.findByRole("region", {
+      name: "Run controls",
+    });
+    await user.click(
+      within(runControls).getByRole("button", { name: /Run options/i }),
+    );
+    const popover = screen.getByRole("region", { name: "Run options" });
+    await user.selectOptions(
+      within(popover).getByRole("combobox", { name: /Submit mode/i }),
+      "live",
+    );
+
+    await user.click(
+      within(runControls).getByRole("button", { name: "Submit" }),
+    );
+    expect(startSubmitRun).not.toHaveBeenCalled();
+
+    const confirmDialog = screen.getByRole("alertdialog", {
+      name: /Confirm live submission/i,
+    });
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: "Cancel" }),
+    );
+    expect(startSubmitRun).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("alertdialog", { name: /Confirm live submission/i }),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      within(runControls).getByRole("button", { name: "Submit" }),
+    );
+    const reopenedDialog = screen.getByRole("alertdialog", {
+      name: /Confirm live submission/i,
+    });
+    await user.click(
+      within(reopenedDialog).getByRole("button", { name: /Confirm live submit/i }),
+    );
+    expect(startSubmitRun).toHaveBeenCalledWith({
+      mode: "live",
+      limit: null,
+      headless: false,
+    });
+  });
+
+  it("locks run triggers during an active run from /api/health or 202 and handles 409 run_in_progress cleanly", async () => {
+    const user = userEvent.setup();
+    const instances = installStubEventSource();
+
+    const startPipelineRun = vi
+      .fn<CockpitClient["startPipelineRun"]>()
+      .mockRejectedValueOnce(
+        new CockpitApiError(
+          409,
+          "run_in_progress",
+          "Another pipeline run (discover) is already active.",
+          {
+            active_run: {
+              run_id: "run_bg",
+              kind: "discover",
+              started_at: "2026-12-15T18:05:00Z",
+              pending_handoff: null,
+            },
+          },
+        ),
+      );
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({
+        total: 0,
+        counts: makeCounts(),
+      }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 0,
+        limit: 25,
+        offset: 0,
+        items: [],
+      }),
+      getApplication: vi.fn(),
+      submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
+      getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
+      getHealth: vi.fn().mockResolvedValue({
+        status: "ok",
+        active_run: {
+          run_id: "run_initial",
+          kind: "pipeline",
+          started_at: "2026-12-15T18:00:00Z",
+          pending_handoff: null,
+        },
+        pending_handoff: null,
+      }),
+      startPipelineRun,
+    };
+
+    render(<App client={client} />);
+
+    const runControls = await screen.findByRole("region", {
+      name: "Run controls",
+    });
+
+    await waitFor(() => {
+      expect(
+        within(runControls).getByRole("button", { name: "Discover" }),
+      ).toBeDisabled();
+    });
+    expect(
+      within(runControls).getByRole("button", { name: "Pipeline" }),
+    ).toBeDisabled();
+    expect(
+      within(runControls).getByRole("button", { name: "Submit" }),
+    ).toBeDisabled();
+    expect(
+      within(runControls).getByRole("button", { name: "Eval" }),
+    ).toBeDisabled();
+
+    // Finish initial run via SSE -> buttons unlock
+    expect(instances).toHaveLength(1);
+    instances[0].emitOpen();
+    instances[0].emitEvent("run_finished", {
+      run_id: "run_initial",
+      kind: "pipeline",
+      status: "completed",
+      summary: { matched: 1, tailored: 1, awaiting_approval: 1, auto_approved: 0 },
+      error: null,
+    });
+
+    await waitFor(() => {
+      expect(
+        within(runControls).getByRole("button", { name: "Pipeline" }),
+      ).toBeEnabled();
+    });
+
+    // Simulate 409 run_in_progress when triggering Pipeline -> surfaces alert and re-locks
+    await user.click(
+      within(runControls).getByRole("button", { name: "Pipeline" }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Another pipeline run (discover) is already active.",
+    );
+    expect(
+      within(runControls).getByRole("button", { name: "Discover" }),
+    ).toBeDisabled();
+  });
+
+  it("displays SSE connection state, automatic live-run discovery/completion strip, and auto-refreshes queue and selected detail on SSE events", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/?bucket=all&app=app-1");
+    const sseInstances = installStubEventSource();
+
+    let currentStatus = "matching";
+    const getQueueStatus = vi.fn(async () => ({
+      total: 1,
+      counts: makeCounts({ [currentStatus]: 1 }),
+    }));
+    const listApplications = vi.fn(async () => ({
+      total: 1,
+      limit: 25,
+      offset: 0,
+      items: [
+        makeApp({
+          application_id: "app-1",
+          status: currentStatus as ApplicationSummary["status"],
+        }),
+      ],
+    }));
+    const getApplication = vi.fn(async () =>
+      makeDetail({
+        application_id: "app-1",
+        status: currentStatus as ApplicationDetail["status"],
+      }),
+    );
+
+    const client: CockpitClient = {
+      getQueueStatus,
+      listApplications,
+      getApplication,
+      submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
+      getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
+      startPipelineRun: vi
+        .fn<CockpitClient["startPipelineRun"]>()
+        .mockResolvedValue({ run_id: "run_pipe_9", kind: "pipeline" }),
+    };
+
+    render(<App client={client} />);
+
+    const sseStatus = await screen.findByRole("status", {
+      name: /SSE connection/i,
+    });
+    expect(sseStatus).toHaveTextContent(/Connecting/i);
+
+    sseInstances[0].emitOpen();
+    expect(sseStatus).toHaveTextContent(/Live/i);
+
+    sseInstances[0].emitError(0);
+    expect(sseStatus).toHaveTextContent(/Reconnecting/i);
+
+    sseInstances[0].emitOpen();
+    expect(sseStatus).toHaveTextContent(/Live/i);
+
+    const detailPane = await screen.findByRole("complementary", {
+      name: "Application detail",
+    });
+    expect(within(detailPane).getByText("Matching")).toBeInTheDocument();
+
+    const statusCallsBefore = getQueueStatus.mock.calls.length;
+    const listCallsBefore = listApplications.mock.calls.length;
+    const detailCallsBefore = getApplication.mock.calls.length;
+
+    const runControls = screen.getByRole("region", { name: "Run controls" });
+    await user.click(
+      within(runControls).getByRole("button", { name: "Pipeline" }),
+    );
+
+    sseInstances[0].emitEvent("run_started", {
+      run_id: "run_pipe_9",
+      kind: "pipeline",
+      params: { skip_discover: false, limit: null },
+    });
+
+    const liveStrip = screen.getByRole("region", {
+      name: "Live run progress",
+    });
+    expect(liveStrip).toHaveTextContent(/Pipeline running/i);
+
+    sseInstances[0].emitEvent("discovery_source_completed", {
+      run_id: "run_pipe_9",
+      source: "greenhouse:acme",
+      discovered: 5,
+      enqueued: 2,
+      deduplicated: 2,
+      filtered_stale: 1,
+      error: null,
+    });
+    sseInstances[0].emitEvent("discovery_source_completed", {
+      run_id: "run_pipe_9",
+      source: "rss:broken",
+      discovered: 0,
+      enqueued: 0,
+      deduplicated: 0,
+      filtered_stale: 0,
+      error: "HTTP 500",
+    });
+
+    expect(liveStrip).toHaveTextContent("greenhouse:acme");
+    expect(liveStrip).toHaveTextContent("2 enqueued");
+    expect(liveStrip).toHaveTextContent("rss:broken");
+    expect(liveStrip).toHaveTextContent("HTTP 500");
+
+    // application_updated triggers automatic refresh of queue counts, list, and selected detail
+    currentStatus = "awaiting_approval";
+    sseInstances[0].emitEvent("application_updated", {
+      application_id: "app-1",
+      stage: "tailoring",
+      status: "awaiting_approval",
+      detail: null,
+    });
+
+    await waitFor(() => {
+      expect(getQueueStatus.mock.calls.length).toBeGreaterThan(
+        statusCallsBefore,
+      );
+      expect(listApplications.mock.calls.length).toBeGreaterThan(
+        listCallsBefore,
+      );
+      expect(getApplication.mock.calls.length).toBeGreaterThan(
+        detailCallsBefore,
+      );
+    });
+    expect(within(detailPane).getByText("Awaiting Approval")).toBeInTheDocument();
+
+    sseInstances[0].emitEvent("run_finished", {
+      run_id: "run_pipe_9",
+      kind: "pipeline",
+      status: "completed",
+      summary: {
+        matched: 1,
+        tailored: 1,
+        awaiting_approval: 1,
+        auto_approved: 0,
+      },
+      error: null,
+    });
+
+    expect(liveStrip).toHaveTextContent(
+      "Pipeline completed: 1 matched, 1 tailored, 1 awaiting approval, 0 auto-approved",
+    );
+
+    await user.click(
+      within(liveStrip).getByRole("button", { name: /Dismiss/i }),
+    );
+    expect(
+      screen.queryByRole("region", { name: "Live run progress" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hydrates Human Handoff banner from /api/health on reload and resolves via Mark Submitted, Skip, or Fail", async () => {
+    const user = userEvent.setup();
+    const sseInstances = installStubEventSource();
+
+    const initialHandoff = {
+      run_id: "run_sub_reload",
+      application_id: "app-handoff-1",
+      title: "Staff Platform Engineer",
+      company: "Acme Corp",
+      current_url: "https://boards.greenhouse.io/acme/jobs/101",
+      reason: "missing_required_fields",
+      missing_fields: ["Work authorization", "Years of Go"],
+      mode: "stop_before_submit" as const,
+    };
+
+    const resolveHandoff = vi
+      .fn<CockpitClient["resolveHandoff"]>()
+      .mockRejectedValueOnce(
+        new CockpitApiError(
+          409,
+          "no_pending_handoff",
+          "No pending handoff for application app-handoff-1.",
+        ),
+      )
+      .mockResolvedValueOnce({
+        run_id: "run_sub_reload",
+        application_id: "app-handoff-1",
+        decision: "skip",
+      })
+      .mockResolvedValueOnce({
+        run_id: "run_sub_live",
+        application_id: "app-handoff-2",
+        decision: "submitted",
+      });
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({
+        total: 0,
+        counts: makeCounts(),
+      }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 0,
+        limit: 25,
+        offset: 0,
+        items: [],
+      }),
+      getApplication: vi.fn(),
+      submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
+      getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
+      getHealth: vi.fn().mockResolvedValue({
+        status: "ok",
+        active_run: {
+          run_id: "run_sub_reload",
+          kind: "submit",
+          started_at: "2026-12-15T18:10:00Z",
+          pending_handoff: initialHandoff,
+        },
+        pending_handoff: initialHandoff,
+      }),
+      resolveHandoff,
+    };
+
+    render(<App client={client} />);
+
+    // Hydrated from /api/health on page load
+    const banner = await screen.findByRole("region", {
+      name: /Human handoff/i,
+    });
+    expect(banner).toHaveTextContent("Staff Platform Engineer");
+    expect(banner).toHaveTextContent("Acme Corp");
+    expect(banner).toHaveTextContent("missing_required_fields");
+    expect(banner).toHaveTextContent("Work authorization");
+    expect(banner).toHaveTextContent("Years of Go");
+    expect(
+      within(banner).getByRole("link", {
+        name: /https:\/\/boards\.greenhouse\.io\/acme\/jobs\/101/i,
+      }),
+    ).toHaveAttribute("href", "https://boards.greenhouse.io/acme/jobs/101");
+
+    expect(
+      within(banner).getByRole("button", { name: "Mark Submitted" }),
+    ).toBeInTheDocument();
+    expect(
+      within(banner).getByRole("button", { name: "Skip" }),
+    ).toBeInTheDocument();
+    expect(
+      within(banner).getByRole("button", { name: "Fail" }),
+    ).toBeInTheDocument();
+
+    // First click fails with 409 -> surfaces alert and keeps banner visible
+    await user.click(within(banner).getByRole("button", { name: "Fail" }));
+    expect(resolveHandoff).toHaveBeenNthCalledWith(1, {
+      application_id: "app-handoff-1",
+      decision: "fail",
+    });
+    expect(await within(banner).findByRole("alert")).toHaveTextContent(
+      "No pending handoff for application app-handoff-1.",
+    );
+
+    // Second click resolves as Skip -> clears banner
+    await user.click(within(banner).getByRole("button", { name: "Skip" }));
+    expect(resolveHandoff).toHaveBeenNthCalledWith(2, {
+      application_id: "app-handoff-1",
+      decision: "skip",
+    });
+    expect(
+      screen.queryByRole("region", { name: /Human handoff/i }),
+    ).not.toBeInTheDocument();
+
+    // Finish reloaded run and trigger live handoff_required SSE event
+    sseInstances[0].emitEvent("run_finished", {
+      run_id: "run_sub_reload",
+      kind: "submit",
+      status: "completed",
+      summary: { claimed: 1, submitted: 0, pre_submit_paused: 0, skipped: 1, failed: 0 },
+      error: null,
+    });
+
+    sseInstances[0].emitEvent("handoff_required", {
+      run_id: "run_sub_live",
+      application_id: "app-handoff-2",
+      title: "Principal Systems Engineer",
+      company: "Northwind",
+      current_url: "https://jobs.lever.co/northwind/202",
+      reason: "captcha",
+      missing_fields: [],
+      mode: "live",
+    });
+
+    const liveBanner = await screen.findByRole("region", {
+      name: /Human handoff/i,
+    });
+    expect(liveBanner).toHaveTextContent("Principal Systems Engineer");
+    expect(liveBanner).toHaveTextContent("captcha");
+
+    await user.click(
+      within(liveBanner).getByRole("button", { name: "Mark Submitted" }),
+    );
+    expect(resolveHandoff).toHaveBeenNthCalledWith(3, {
+      application_id: "app-handoff-2",
+      decision: "submitted",
+    });
+    expect(
+      screen.queryByRole("region", { name: /Human handoff/i }),
     ).not.toBeInTheDocument();
   });
 });

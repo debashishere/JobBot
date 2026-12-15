@@ -157,6 +157,126 @@ export interface ApplicationDetail {
   available_artifacts: string[];
 }
 
+export type RunKind = "discover" | "pipeline" | "submit" | "eval";
+
+export type SubmissionMode = "stop_before_submit" | "live";
+
+export interface PendingHandoff {
+  run_id: string;
+  application_id: string;
+  title: string;
+  company: string;
+  current_url: string | null;
+  reason: string;
+  missing_fields: string[];
+  mode: SubmissionMode;
+}
+
+export interface ActiveRunState {
+  run_id: string;
+  kind: RunKind;
+  started_at: string;
+  pending_handoff: PendingHandoff | null;
+}
+
+export interface HealthResponse {
+  status: string;
+  active_run: ActiveRunState | null;
+  pending_handoff: PendingHandoff | null;
+}
+
+export interface DiscoverRunPayload {
+  per_source_limit?: number | null;
+}
+
+export interface PipelineRunPayload {
+  skip_discover?: boolean;
+  limit?: number | null;
+}
+
+export interface SubmitRunPayload {
+  mode?: SubmissionMode;
+  limit?: number | null;
+  headless?: boolean;
+}
+
+export interface EvalRunPayload {
+  limit?: number | null;
+  skip_discover?: boolean;
+  dry_run_submit?: boolean;
+  headless?: boolean;
+}
+
+export interface RunAcceptedResponse {
+  run_id: string;
+  kind: RunKind;
+}
+
+export type HandoffDecision = "submitted" | "skip" | "fail";
+
+export interface HandoffResolvePayload {
+  application_id: string;
+  decision: HandoffDecision;
+}
+
+export interface HandoffResolveResponse {
+  run_id: string;
+  application_id: string;
+  decision: HandoffDecision;
+}
+
+export interface RunStartedEvent {
+  run_id: string;
+  kind: RunKind;
+  params: Record<string, unknown>;
+}
+
+export interface DiscoverySourceCompletedEvent {
+  run_id: string;
+  source: string;
+  discovered: number;
+  enqueued: number;
+  deduplicated: number;
+  filtered_stale: number;
+  error: string | null;
+}
+
+export interface ApplicationUpdatedEvent {
+  application_id: string;
+  stage: string | null;
+  status: ApplicationStatus;
+  detail: string | null;
+}
+
+export type HandoffRequiredEvent = PendingHandoff;
+
+export interface HandoffResolvedEvent {
+  run_id: string;
+  application_id: string;
+  decision: HandoffDecision;
+}
+
+export interface RunFinishedEvent {
+  run_id: string;
+  kind: RunKind;
+  status: "completed" | "failed";
+  summary: Record<string, unknown> | null;
+  error: string | null;
+}
+
+export interface HeartbeatEvent {
+  ts: string;
+}
+
+export type CockpitSseEvent =
+  | { type: "run_started"; data: RunStartedEvent }
+  | { type: "discovery_source_completed"; data: DiscoverySourceCompletedEvent }
+  | { type: "application_updated"; data: ApplicationUpdatedEvent }
+  | { type: "handoff_required"; data: HandoffRequiredEvent }
+  | { type: "handoff_resolved"; data: HandoffResolvedEvent }
+  | { type: "run_finished"; data: RunFinishedEvent }
+  | { type: "heartbeat"; data: HeartbeatEvent };
+
 export interface CockpitClient {
   getQueueStatus(signal?: AbortSignal): Promise<QueueStatusResponse>;
   listApplications(
@@ -182,4 +302,25 @@ export interface CockpitClient {
     artifactName: string,
     signal?: AbortSignal,
   ): Promise<string>;
+  getHealth(signal?: AbortSignal): Promise<HealthResponse>;
+  startDiscoverRun(
+    payload?: DiscoverRunPayload,
+    signal?: AbortSignal,
+  ): Promise<RunAcceptedResponse>;
+  startPipelineRun(
+    payload?: PipelineRunPayload,
+    signal?: AbortSignal,
+  ): Promise<RunAcceptedResponse>;
+  startSubmitRun(
+    payload?: SubmitRunPayload,
+    signal?: AbortSignal,
+  ): Promise<RunAcceptedResponse>;
+  startEvalRun(
+    payload?: EvalRunPayload,
+    signal?: AbortSignal,
+  ): Promise<RunAcceptedResponse>;
+  resolveHandoff(
+    payload: HandoffResolvePayload,
+    signal?: AbortSignal,
+  ): Promise<HandoffResolveResponse>;
 }

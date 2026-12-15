@@ -1,19 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createCockpitClient } from "./api/client";
+import { CockpitApiError, createCockpitClient } from "./api/client";
+import {
+  subscribeToCockpitEvents,
+  type SseConnectionState,
+} from "./api/events";
 import type {
+  ActiveRunState,
   ApplicationDetail,
   ApplicationSummary,
   ApprovalDecision,
   CockpitClient,
+  DiscoverySourceCompletedEvent,
+  HandoffDecision,
+  PendingHandoff,
   QueueStatusResponse,
   RetryApplicationPayload,
+  RunFinishedEvent,
+  RunKind,
 } from "./api/types";
 import { ApplicationDetailPane } from "./components/ApplicationDetailPane";
 import { ApplicationRow } from "./components/ApplicationRow";
 import { BucketChips } from "./components/BucketChips";
 import { BucketedList } from "./components/BucketedList";
+import { HumanHandoffBanner } from "./components/HumanHandoffBanner";
+import { LiveRunStrip } from "./components/LiveRunStrip";
 import { PaginationBar } from "./components/PaginationBar";
 import { QueueToolbar } from "./components/QueueToolbar";
+import { RunControlsBar } from "./components/RunControlsBar";
 import {
   bucketStatuses,
   computeBucketCounts,
@@ -30,6 +43,16 @@ import {
   isEditableKeyboardTarget,
   stepSelectedApplicationId,
 } from "./domain/navigation";
+import {
+  DEFAULT_RUN_OPTIONS,
+  buildDiscoverPayload,
+  buildEvalPayload,
+  buildPipelinePayload,
+  buildSubmitPayload,
+  isRunLocked,
+  requiresLiveSubmitConfirmation,
+  type RunOptionsState,
+} from "./domain/runs";
 
 const DEFAULT_PAGE_LIMIT = 25;
 
@@ -103,6 +126,27 @@ export default function App({ client: providedClient }: AppProps) {
     appId: string;
     seq: number;
   } | null>(null);
+  const [runOptions, setRunOptions] = useState<RunOptionsState>(
+    DEFAULT_RUN_OPTIONS,
+  );
+  const [startingRun, setStartingRun] = useState<boolean>(false);
+  const [confirmLiveSubmitOpen, setConfirmLiveSubmitOpen] =
+    useState<boolean>(false);
+  const [activeRun, setActiveRun] = useState<ActiveRunState | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [sseState, setSseState] = useState<SseConnectionState>("connecting");
+  const [discoverySources, setDiscoverySources] = useState<
+    DiscoverySourceCompletedEvent[]
+  >([]);
+  const [lastRunFinished, setLastRunFinished] =
+    useState<RunFinishedEvent | null>(null);
+  const [liveStripDismissed, setLiveStripDismissed] =
+    useState<boolean>(false);
+  const [pendingHandoff, setPendingHandoff] = useState<PendingHandoff | null>(
+    null,
+  );
+  const [resolvingHandoff, setResolvingHandoff] = useState<boolean>(false);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
 
   const mountedRef = useRef<boolean>(true);
   useEffect(() => {
@@ -157,6 +201,102 @@ export default function App({ client: providedClient }: AppProps) {
       controller.abort();
     };
   }, [client]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+
+    async function loadHealth() {
+      try {
+        const health = await client.getHealth(controller.signal);
+        if (cancelled) {
+          return;
+        }
+        setActiveRun(health.active_run);
+        setPendingHandoff(
+          health.pending_handoff ?? health.active_run?.pending_handoff ?? null,
+        );
+      } catch {
+        // Health hydration failure is non-fatal for queue browsing.
+      }
+    }
+
+    void loadHealth();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [client]);
+
+  useEffect(() => {
+    return subscribeToCockpitEvents({
+      onConnectionChange: (nextState) => {
+        if (mountedRef.current) {
+          setSseState(nextState);
+        }
+      },
+      onEvent: (event) => {
+        if (!mountedRef.current) {
+          return;
+        }
+        switch (event.type) {
+          case "run_started":
+            setRunError(null);
+            setLiveStripDismissed(false);
+            setLastRunFinished(null);
+            setDiscoverySources([]);
+            setActiveRun({
+              run_id: event.data.run_id,
+              kind: event.data.kind,
+              started_at: new Date().toISOString(),
+              pending_handoff: null,
+            });
+            break;
+          case "discovery_source_completed":
+            setLiveStripDismissed(false);
+            setDiscoverySources((prev) => [
+              ...prev.filter(
+                (item) =>
+                  !(
+                    item.run_id === event.data.run_id &&
+                    item.source === event.data.source
+                  ),
+              ),
+              event.data,
+            ]);
+            break;
+          case "application_updated":
+            void refreshRef.current(event.data.application_id);
+            break;
+          case "handoff_required":
+            setHandoffError(null);
+            setPendingHandoff(event.data);
+            break;
+          case "handoff_resolved":
+            setHandoffError(null);
+            setPendingHandoff((prev) =>
+              prev && prev.application_id === event.data.application_id
+                ? null
+                : prev,
+            );
+            break;
+          case "run_finished":
+            setLiveStripDismissed(false);
+            setLastRunFinished(event.data);
+            setActiveRun((prev) =>
+              prev && prev.run_id !== event.data.run_id ? prev : null,
+            );
+            setPendingHandoff((prev) =>
+              prev && prev.run_id === event.data.run_id ? null : prev,
+            );
+            void refreshRef.current(null);
+            break;
+          default:
+            break;
+        }
+      },
+    });
+  }, []);
 
   useEffect(() => {
     if (activeBucket === null) {
@@ -296,10 +436,14 @@ export default function App({ client: providedClient }: AppProps) {
   );
 
   const refreshAfterMutation = useCallback(
-    async (applicationId: string) => {
+    async (applicationId?: string | null) => {
       const statuses = activeBucket ? bucketStatuses(activeBucket) : [];
       const trimmedQ = searchQuery.trim();
       const trimmedSource = sourceFilter.trim();
+      const shouldRefreshDetail =
+        Boolean(selectedAppId) &&
+        (!applicationId || selectedAppId === applicationId);
+      const detailIdToRefresh = shouldRefreshDetail ? selectedAppId : null;
 
       const [freshStatus, freshPage, freshDetail] = await Promise.all([
         client.getQueueStatus().catch(() => null),
@@ -312,8 +456,8 @@ export default function App({ client: providedClient }: AppProps) {
             offset,
           })
           .catch(() => null),
-        selectedAppId === applicationId
-          ? client.getApplication(applicationId).catch(() => null)
+        detailIdToRefresh
+          ? client.getApplication(detailIdToRefresh).catch(() => null)
           : Promise.resolve(null),
       ]);
 
@@ -327,12 +471,17 @@ export default function App({ client: providedClient }: AppProps) {
         setItems(freshPage.items);
         setTotalItems(freshPage.total);
       }
-      if (freshDetail && selectedAppId === applicationId) {
+      if (freshDetail && detailIdToRefresh && selectedAppId === detailIdToRefresh) {
         setSelectedDetail(freshDetail);
       }
     },
     [client, activeBucket, searchQuery, sourceFilter, offset, selectedAppId],
   );
+
+  const refreshRef = useRef(refreshAfterMutation);
+  useEffect(() => {
+    refreshRef.current = refreshAfterMutation;
+  }, [refreshAfterMutation]);
 
   const handleApproval = useCallback(
     async (applicationId: string, decision: ApprovalDecision) => {
@@ -581,6 +730,136 @@ export default function App({ client: providedClient }: AppProps) {
     [client],
   );
 
+  const executeRun = useCallback(
+    async (kind: RunKind) => {
+      if (isRunLocked(activeRun, startingRun)) {
+        return;
+      }
+      setConfirmLiveSubmitOpen(false);
+      setRunError(null);
+      setStartingRun(true);
+      try {
+        let accepted;
+        switch (kind) {
+          case "discover":
+            accepted = await client.startDiscoverRun(
+              buildDiscoverPayload(runOptions),
+            );
+            break;
+          case "pipeline":
+            accepted = await client.startPipelineRun(
+              buildPipelinePayload(runOptions),
+            );
+            break;
+          case "submit":
+            accepted = await client.startSubmitRun(
+              buildSubmitPayload(runOptions),
+            );
+            break;
+          case "eval":
+            accepted = await client.startEvalRun(buildEvalPayload(runOptions));
+            break;
+        }
+        if (!mountedRef.current) {
+          return;
+        }
+        setActiveRun((prev) =>
+          prev ?? {
+            run_id: accepted.run_id,
+            kind: accepted.kind,
+            started_at: new Date().toISOString(),
+            pending_handoff: null,
+          },
+        );
+      } catch (err) {
+        if (!mountedRef.current) {
+          return;
+        }
+        if (
+          err instanceof CockpitApiError &&
+          err.status === 409 &&
+          err.code === "run_in_progress"
+        ) {
+          setRunError(err.message);
+          const detailActive = err.details.active_run;
+          if (
+            typeof detailActive === "object" &&
+            detailActive !== null &&
+            "run_id" in detailActive &&
+            "kind" in detailActive
+          ) {
+            setActiveRun(detailActive as ActiveRunState);
+          } else {
+            client
+              .getHealth()
+              .then((h) => {
+                if (mountedRef.current) {
+                  setActiveRun(h.active_run);
+                }
+              })
+              .catch(() => {});
+          }
+        } else {
+          setRunError(
+            err instanceof Error ? err.message : "Failed to start run.",
+          );
+        }
+      } finally {
+        if (mountedRef.current) {
+          setStartingRun(false);
+        }
+      }
+    },
+    [activeRun, client, runOptions, startingRun],
+  );
+
+  const handleTriggerRun = useCallback(
+    (kind: RunKind) => {
+      if (kind === "submit" && requiresLiveSubmitConfirmation(runOptions)) {
+        setConfirmLiveSubmitOpen(true);
+        return;
+      }
+      void executeRun(kind);
+    },
+    [executeRun, runOptions],
+  );
+
+  const handleResolveHandoff = useCallback(
+    async (decision: HandoffDecision) => {
+      if (!pendingHandoff || resolvingHandoff) {
+        return;
+      }
+      const targetAppId = pendingHandoff.application_id;
+      setHandoffError(null);
+      setResolvingHandoff(true);
+      try {
+        await client.resolveHandoff({
+          application_id: targetAppId,
+          decision,
+        });
+        if (!mountedRef.current) {
+          return;
+        }
+        setPendingHandoff((prev) =>
+          prev && prev.application_id === targetAppId ? null : prev,
+        );
+        await refreshRef.current(targetAppId);
+      } catch (err) {
+        if (!mountedRef.current) {
+          return;
+        }
+        setHandoffError(
+          err instanceof Error ? err.message : "Failed to resolve handoff.",
+        );
+      } finally {
+        if (mountedRef.current) {
+          setResolvingHandoff(false);
+        }
+      }
+    },
+    [client, pendingHandoff, resolvingHandoff],
+  );
+
   const shellClassName = selectedAppId
     ? "cockpit-shell cockpit-shell--with-detail"
     : "cockpit-shell";
@@ -596,7 +875,62 @@ export default function App({ client: providedClient }: AppProps) {
               : "Loading Durable Job Queue..."}
           </p>
         </div>
+
+        <RunControlsBar
+          options={runOptions}
+          locked={isRunLocked(activeRun, startingRun)}
+          sseState={sseState}
+          confirmLiveSubmitOpen={confirmLiveSubmitOpen}
+          onOptionsChange={(next) => {
+            setRunOptions(next);
+            if (!requiresLiveSubmitConfirmation(next)) {
+              setConfirmLiveSubmitOpen(false);
+            }
+          }}
+          onTriggerRun={handleTriggerRun}
+          onConfirmLiveSubmit={() => {
+            void executeRun("submit");
+          }}
+          onCancelLiveSubmit={() => setConfirmLiveSubmitOpen(false)}
+        />
       </header>
+
+      {pendingHandoff && (
+        <HumanHandoffBanner
+          handoff={pendingHandoff}
+          resolving={resolvingHandoff}
+          errorMessage={handoffError}
+          onResolve={(decision) => {
+            void handleResolveHandoff(decision);
+          }}
+        />
+      )}
+
+      {!liveStripDismissed && (
+        <LiveRunStrip
+          activeRun={activeRun}
+          lastFinished={lastRunFinished}
+          discoverySources={discoverySources}
+          onDismiss={() => {
+            setLiveStripDismissed(true);
+            setLastRunFinished(null);
+            setDiscoverySources([]);
+          }}
+        />
+      )}
+
+      {runError && (
+        <div className="state-card state-card--error run-error" role="alert">
+          <span>{runError}</span>
+          <button
+            type="button"
+            className="btn-link"
+            onClick={() => setRunError(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <BucketChips
         activeBucket={activeBucket ?? "all"}
