@@ -97,4 +97,151 @@ describe("createCockpitClient", () => {
       expect(err).toBeInstanceOf(CockpitApiError);
     }
   });
+
+  it("fetches application detail from /api/applications/{id}", async () => {
+    const detailPayload = {
+      application_id: "app-42",
+      status: "awaiting_approval",
+      claimed_by: null,
+      approval_decision: null,
+      error: null,
+      listing: {
+        job_id: "job-42",
+        title: "Staff Backend Engineer",
+        company: "Acme Corp",
+        apply_url: "https://boards.greenhouse.io/acme/jobs/42",
+        description: "Build Python and SQLite services.",
+        posted_at: "2026-12-15T10:00:00Z",
+        source: "greenhouse",
+        location: "Remote",
+        work_mode: "remote",
+        salary_min: 180000,
+        salary_max: 220000,
+        currency: "USD",
+        canonical_key: "url:boards.greenhouse.io/acme/jobs/42",
+      },
+      match_assessment: {
+        hard_constraint_rejections: [],
+        embedding_similarity: 0.87,
+        top_bullet_ids: ["b1", "b2"],
+        fit_score: 0.92,
+        missing_must_haves: [],
+        matching_highlights: ["Strong asyncio experience"],
+        skipped_reason: null,
+      },
+      tailored_package: {
+        resume_pdf_url: "/api/applications/app-42/artifacts/resume.pdf",
+        cover_letter_pdf_url: "/api/applications/app-42/artifacts/cover_letter.pdf",
+        cover_letter_txt_url: "/api/applications/app-42/artifacts/cover_letter.txt",
+        package_json_url: "/api/applications/app-42/artifacts/package.json",
+        provenance_report: {
+          passed: true,
+          violations: [],
+          fallback_bullet_ids: [],
+          retries: 0,
+          used_fallback: false,
+        },
+        kept_bullet_ids: ["b1", "b2"],
+        trimmed_bullet_ids: [],
+        auto_approved: false,
+        auto_approved_reason: null,
+      },
+      submission_outcome: null,
+      audit_history: [
+        {
+          stage: "tailoring",
+          status: "awaiting_approval",
+          detail: "Ready for approval",
+          created_at: "2026-12-15T10:05:00Z",
+        },
+      ],
+      available_artifacts: ["resume.pdf", "cover_letter.pdf"],
+    };
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify(detailPayload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const client = createCockpitClient({ fetchFn: fetchMock });
+    const detail = await client.getApplication("app-42");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/applications/app-42");
+    expect(detail.application_id).toBe("app-42");
+    expect(detail.listing.description).toBe("Build Python and SQLite services.");
+    expect(detail.audit_history).toHaveLength(1);
+  });
+
+  it("posts approval decision to /api/applications/{id}/approval and parses API errors", async () => {
+    const updatedSummary = {
+      application_id: "app-42",
+      status: "pending_submission",
+      claimed_by: null,
+      approval_decision: "approve",
+      error: null,
+      listing: {
+        job_id: "job-42",
+        title: "Staff Backend Engineer",
+        company: "Acme Corp",
+        apply_url: "https://boards.greenhouse.io/acme/jobs/42",
+        posted_at: "2026-12-15T10:00:00Z",
+        source: "greenhouse",
+        location: "Remote",
+        work_mode: "remote",
+        salary_min: null,
+        salary_max: null,
+        currency: null,
+        canonical_key: "url:boards.greenhouse.io/acme/jobs/42",
+      },
+      fit_score: 0.92,
+      embedding_similarity: 0.87,
+      provenance_passed: true,
+      used_fallback: false,
+      ats_adapter: null,
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(updatedSummary), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "invalid_transition",
+              message: "Cannot approve from pending_submission",
+              details: {},
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const client = createCockpitClient({ fetchFn: fetchMock });
+    const updated = await client.submitApproval("app-42", "approve");
+
+    expect(updated.status).toBe("pending_submission");
+    expect(updated.approval_decision).toBe("approve");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/applications/app-42/approval");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    const headers = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/json");
+
+    await expect(client.submitApproval("app-42", "skip")).rejects.toMatchObject({
+      name: "CockpitApiError",
+      status: 400,
+      code: "invalid_transition",
+      message: "Cannot approve from pending_submission",
+    });
+  });
 });

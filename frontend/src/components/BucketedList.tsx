@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ApplicationSummary } from "../api/types";
+import type { ApplicationSummary, ApprovalDecision } from "../api/types";
 import {
   groupApplicationsByBucket,
   type QueueBucketKey,
@@ -8,17 +8,36 @@ import { ApplicationRow } from "./ApplicationRow";
 
 interface BucketedListProps {
   items: readonly ApplicationSummary[];
+  selectedAppId?: string | null;
+  onSelectApp?: (applicationId: string) => void;
+  onApproval?: (applicationId: string, decision: ApprovalDecision) => void;
+  pendingApprovalIds?: ReadonlySet<string>;
+  collapsedBuckets?: ReadonlySet<QueueBucketKey>;
+  onToggleBucket?: (bucketId: QueueBucketKey) => void;
 }
 
-export function BucketedList({ items }: BucketedListProps) {
-  const [collapsedBuckets, setCollapsedBuckets] = useState<
+export function BucketedList({
+  items,
+  selectedAppId = null,
+  onSelectApp,
+  onApproval,
+  pendingApprovalIds,
+  collapsedBuckets: controlledCollapsed,
+  onToggleBucket,
+}: BucketedListProps) {
+  const [uncontrolledCollapsed, setUncontrolledCollapsed] = useState<
     ReadonlySet<QueueBucketKey>
   >(() => new Set());
 
+  const collapsedBuckets = controlledCollapsed ?? uncontrolledCollapsed;
   const groups = groupApplicationsByBucket(items);
 
   function toggleBucket(bucketId: QueueBucketKey) {
-    setCollapsedBuckets((prev) => {
+    if (onToggleBucket) {
+      onToggleBucket(bucketId);
+      return;
+    }
+    setUncontrolledCollapsed((prev) => {
       const next = new Set(prev);
       if (next.has(bucketId)) {
         next.delete(bucketId);
@@ -64,6 +83,10 @@ export function BucketedList({ items }: BucketedListProps) {
                   <ApplicationRow
                     key={application.application_id}
                     application={application}
+                    selected={application.application_id === selectedAppId}
+                    onSelect={onSelectApp}
+                    onApproval={onApproval}
+                    approving={pendingApprovalIds?.has(application.application_id)}
                   />
                 ))}
               </ul>

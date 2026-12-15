@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createCockpitClient } from "./api/client";
 import type {
+  ApplicationDetail,
   ApplicationSummary,
+  ApprovalDecision,
   CockpitClient,
   QueueStatusResponse,
 } from "./api/types";
+import { ApplicationDetailPane } from "./components/ApplicationDetailPane";
 import { ApplicationRow } from "./components/ApplicationRow";
 import { BucketChips } from "./components/BucketChips";
 import { BucketedList } from "./components/BucketedList";
@@ -14,11 +17,18 @@ import {
   bucketStatuses,
   computeBucketCounts,
   parseQueueQueryParams,
+  parseSelectedAppParam,
   resolveDefaultBucket,
   serializeQueueQueryParams,
   type BucketCounts,
   type QueueBucketId,
+  type QueueBucketKey,
 } from "./domain/buckets";
+import {
+  getVisibleApplicationIds,
+  isEditableKeyboardTarget,
+  stepSelectedApplicationId,
+} from "./domain/navigation";
 
 const DEFAULT_PAGE_LIMIT = 25;
 
@@ -46,6 +56,10 @@ export default function App({ client: providedClient }: AppProps) {
     () => parseQueueQueryParams(window.location.search),
     [],
   );
+  const initialSelectedApp = useMemo(
+    () => parseSelectedAppParam(window.location.search),
+    [],
+  );
 
   const [queueStatus, setQueueStatus] = useState<QueueStatusResponse | null>(
     null,
@@ -55,12 +69,36 @@ export default function App({ client: providedClient }: AppProps) {
   );
   const [searchQuery, setSearchQuery] = useState<string>(initialQuery.q);
   const [sourceFilter, setSourceFilter] = useState<string>(initialQuery.source);
+  const [selectedAppId, setSelectedAppId] = useState<string | null>(
+    initialSelectedApp,
+  );
   const [offset, setOffset] = useState<number>(0);
+  const [collapsedBuckets, setCollapsedBuckets] = useState<
+    ReadonlySet<QueueBucketKey>
+  >(() => new Set());
 
   const [items, setItems] = useState<ApplicationSummary[]>([]);
   const [totalItems, setTotalItems] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [selectedDetail, setSelectedDetail] = useState<ApplicationDetail | null>(
+    null,
+  );
+  const [detailLoading, setDetailLoading] = useState<boolean>(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [pendingApprovalIds, setPendingApprovalIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+
+  const mountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     function handlePopState() {
@@ -70,6 +108,7 @@ export default function App({ client: providedClient }: AppProps) {
       }
       setSearchQuery(parsed.q);
       setSourceFilter(parsed.source);
+      setSelectedAppId(parseSelectedAppParam(window.location.search));
       setOffset(0);
     }
 
@@ -115,12 +154,60 @@ export default function App({ client: providedClient }: AppProps) {
       bucket: activeBucket,
       q: searchQuery,
       source: sourceFilter,
+      app: selectedAppId,
     });
     if (window.location.search !== nextSearch) {
       const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash}`;
       window.history.replaceState({}, "", nextUrl);
     }
-  }, [activeBucket, searchQuery, sourceFilter]);
+  }, [activeBucket, searchQuery, sourceFilter, selectedAppId]);
+
+  useEffect(() => {
+    if (!selectedAppId) {
+      setSelectedDetail(null);
+      setDetailLoading(false);
+      setDetailError(null);
+      return;
+    }
+
+    const appIdToLoad = selectedAppId;
+    const controller = new AbortController();
+    let cancelled = false;
+
+    async function loadDetail() {
+      setDetailLoading(true);
+      setDetailError(null);
+      try {
+        const detail = await client.getApplication(
+          appIdToLoad,
+          controller.signal,
+        );
+        if (cancelled) {
+          return;
+        }
+        setSelectedDetail(detail);
+      } catch (err) {
+        if (cancelled || controller.signal.aborted) {
+          return;
+        }
+        setDetailError(
+          err instanceof Error
+            ? err.message
+            : "Failed to load application details.",
+        );
+      } finally {
+        if (!cancelled) {
+          setDetailLoading(false);
+        }
+      }
+    }
+
+    void loadDetail();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [client, selectedAppId]);
 
   useEffect(() => {
     if (activeBucket === null) {
@@ -186,8 +273,201 @@ export default function App({ client: providedClient }: AppProps) {
     [items],
   );
 
+  const visibleApplicationIds = useMemo(
+    () =>
+      getVisibleApplicationIds(
+        items,
+        activeBucket ?? "all",
+        collapsedBuckets,
+      ),
+    [items, activeBucket, collapsedBuckets],
+  );
+
+  const handleApproval = useCallback(
+    async (applicationId: string, decision: ApprovalDecision) => {
+      if (pendingApprovalIds.has(applicationId)) {
+        return;
+      }
+      setApprovalError(null);
+      setPendingApprovalIds((prev) => {
+        const next = new Set(prev);
+        next.add(applicationId);
+        return next;
+      });
+      try {
+        const updated = await client.submitApproval(applicationId, decision);
+        if (!mountedRef.current) {
+          return;
+        }
+
+        setQueueStatus((prev) => {
+          if (!prev) {
+            return prev;
+          }
+          const nextCounts = { ...prev.counts };
+          if (nextCounts.awaiting_approval > 0) {
+            nextCounts.awaiting_approval -= 1;
+          }
+          nextCounts[updated.status] = (nextCounts[updated.status] ?? 0) + 1;
+          return { ...prev, counts: nextCounts };
+        });
+
+        setItems((prev) => {
+          if (activeBucket === "needs_review") {
+            return prev.filter((item) => item.application_id !== applicationId);
+          }
+          return prev.map((item) =>
+            item.application_id === applicationId ? updated : item,
+          );
+        });
+        if (activeBucket === "needs_review") {
+          setTotalItems((prev) => Math.max(0, prev - 1));
+        }
+
+        setSelectedDetail((prev) =>
+          prev && prev.application_id === applicationId
+            ? {
+                ...prev,
+                status: updated.status,
+                approval_decision: updated.approval_decision,
+              }
+            : prev,
+        );
+
+        const statuses = activeBucket ? bucketStatuses(activeBucket) : [];
+        const trimmedQ = searchQuery.trim();
+        const trimmedSource = sourceFilter.trim();
+
+        const [freshStatus, freshPage, freshDetail] = await Promise.all([
+          client.getQueueStatus().catch(() => null),
+          client
+            .listApplications({
+              statuses: statuses.length > 0 ? statuses : undefined,
+              q: trimmedQ || undefined,
+              source: trimmedSource || undefined,
+              limit: DEFAULT_PAGE_LIMIT,
+              offset,
+            })
+            .catch(() => null),
+          selectedAppId === applicationId
+            ? client.getApplication(applicationId).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        if (!mountedRef.current) {
+          return;
+        }
+        if (freshStatus) {
+          setQueueStatus(freshStatus);
+        }
+        if (freshPage) {
+          setItems(freshPage.items);
+          setTotalItems(freshPage.total);
+        }
+        if (freshDetail && selectedAppId === applicationId) {
+          setSelectedDetail(freshDetail);
+        }
+      } catch (err) {
+        if (!mountedRef.current) {
+          return;
+        }
+        setApprovalError(
+          err instanceof Error
+            ? err.message
+            : "Failed to record approval decision.",
+        );
+      } finally {
+        if (mountedRef.current) {
+          setPendingApprovalIds((prev) => {
+            const next = new Set(prev);
+            next.delete(applicationId);
+            return next;
+          });
+        }
+      }
+    },
+    [
+      client,
+      pendingApprovalIds,
+      activeBucket,
+      searchQuery,
+      sourceFilter,
+      offset,
+      selectedAppId,
+    ],
+  );
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+      if (isEditableKeyboardTarget(event.target)) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === "j" || key === "k") {
+        const nextId = stepSelectedApplicationId(
+          visibleApplicationIds,
+          selectedAppId,
+          key === "j" ? "next" : "prev",
+        );
+        if (nextId !== null) {
+          event.preventDefault();
+          setSelectedAppId(nextId);
+        }
+        return;
+      }
+      if ((key === "a" || key === "s") && selectedAppId) {
+        const selectedItem = items.find(
+          (item) => item.application_id === selectedAppId,
+        );
+        const currentStatus =
+          selectedDetail?.application_id === selectedAppId
+            ? selectedDetail.status
+            : selectedItem?.status;
+        if (
+          currentStatus === "awaiting_approval" &&
+          !pendingApprovalIds.has(selectedAppId)
+        ) {
+          event.preventDefault();
+          void handleApproval(
+            selectedAppId,
+            key === "a" ? "approve" : "skip",
+          );
+        }
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    visibleApplicationIds,
+    selectedAppId,
+    items,
+    selectedDetail,
+    pendingApprovalIds,
+    handleApproval,
+  ]);
+
+  function toggleCollapsedBucket(bucketId: QueueBucketKey) {
+    setCollapsedBuckets((prev) => {
+      const next = new Set(prev);
+      if (next.has(bucketId)) {
+        next.delete(bucketId);
+      } else {
+        next.add(bucketId);
+      }
+      return next;
+    });
+  }
+
+  const shellClassName = selectedAppId
+    ? "cockpit-shell cockpit-shell--with-detail"
+    : "cockpit-shell";
+
   return (
-    <main className="cockpit-shell">
+    <main className={shellClassName}>
       <header className="cockpit-header">
         <div>
           <h1 className="cockpit-title">Pipeline Cockpit</h1>
@@ -227,40 +507,83 @@ export default function App({ client: providedClient }: AppProps) {
         }}
       />
 
-      {errorMessage ? (
-        <div className="state-card state-card--error" role="alert">
-          {errorMessage}
-        </div>
-      ) : loading ? (
-        <div className="state-card" role="status">
-          Loading applications...
-        </div>
-      ) : items.length === 0 ? (
-        <div className="state-card">No applications match the current view.</div>
-      ) : activeBucket === "all" ? (
-        <BucketedList items={items} />
-      ) : (
-        <section className="queue-panel">
-          <ul className="application-list" aria-label="Applications">
-            {items.map((application) => (
-              <ApplicationRow
-                key={application.application_id}
-                application={application}
-              />
-            ))}
-          </ul>
-        </section>
-      )}
+      <div
+        className={
+          selectedAppId
+            ? "cockpit-workspace cockpit-workspace--split"
+            : "cockpit-workspace"
+        }
+      >
+        <div className="cockpit-list-column">
+          {approvalError && (
+            <div className="state-card state-card--error approval-error" role="alert">
+              {approvalError}
+            </div>
+          )}
+          {errorMessage ? (
+            <div className="state-card state-card--error" role="alert">
+              {errorMessage}
+            </div>
+          ) : loading ? (
+            <div className="state-card" role="status">
+              Loading applications...
+            </div>
+          ) : items.length === 0 ? (
+            <div className="state-card">No applications match the current view.</div>
+          ) : activeBucket === "all" ? (
+            <BucketedList
+              items={items}
+              selectedAppId={selectedAppId}
+              onSelectApp={setSelectedAppId}
+              onApproval={handleApproval}
+              pendingApprovalIds={pendingApprovalIds}
+              collapsedBuckets={collapsedBuckets}
+              onToggleBucket={toggleCollapsedBucket}
+            />
+          ) : (
+            <section className="queue-panel">
+              <ul className="application-list" aria-label="Applications">
+                {items.map((application) => (
+                  <ApplicationRow
+                    key={application.application_id}
+                    application={application}
+                    selected={application.application_id === selectedAppId}
+                    onSelect={setSelectedAppId}
+                    onApproval={handleApproval}
+                    approving={pendingApprovalIds.has(application.application_id)}
+                  />
+                ))}
+              </ul>
+            </section>
+          )}
 
-      {!errorMessage && !loading && (
-        <PaginationBar
-          total={totalItems}
-          limit={DEFAULT_PAGE_LIMIT}
-          offset={offset}
-          itemCount={items.length}
-          onPageChange={setOffset}
-        />
-      )}
+          {!errorMessage && !loading && (
+            <PaginationBar
+              total={totalItems}
+              limit={DEFAULT_PAGE_LIMIT}
+              offset={offset}
+              itemCount={items.length}
+              onPageChange={setOffset}
+            />
+          )}
+        </div>
+
+        {selectedAppId && (
+          <ApplicationDetailPane
+            applicationId={selectedAppId}
+            detail={
+              selectedDetail?.application_id === selectedAppId
+                ? selectedDetail
+                : null
+            }
+            loading={detailLoading}
+            errorMessage={detailError}
+            onClose={() => setSelectedAppId(null)}
+            onApproval={handleApproval}
+            approving={pendingApprovalIds.has(selectedAppId)}
+          />
+        )}
+      </div>
     </main>
   );
 }

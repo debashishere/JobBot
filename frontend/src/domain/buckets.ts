@@ -143,6 +143,7 @@ export interface QueueQueryState {
   bucket: QueueBucketId;
   q: string;
   source: string;
+  app?: string | null;
 }
 
 export function parseQueueQueryParams(search: string): ParsedQueueQueryState {
@@ -152,6 +153,12 @@ export function parseQueueQueryParams(search: string): ParsedQueueQueryState {
   const q = (params.get("q") ?? "").trim();
   const source = (params.get("source") ?? "").trim();
   return { bucket, q, source };
+}
+
+export function parseSelectedAppParam(search: string): string | null {
+  const params = new URLSearchParams(search);
+  const app = (params.get("app") ?? "").trim();
+  return app || null;
 }
 
 export function serializeQueueQueryParams(state: QueueQueryState): string {
@@ -164,6 +171,10 @@ export function serializeQueueQueryParams(state: QueueQueryState): string {
   const source = state.source.trim();
   if (source) {
     params.set("source", source);
+  }
+  const app = (state.app ?? "").trim();
+  if (app) {
+    params.set("app", app);
   }
   const encoded = params.toString();
   return encoded ? `?${encoded}` : "";

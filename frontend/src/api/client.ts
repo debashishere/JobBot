@@ -1,6 +1,9 @@
 import type {
   ApiErrorEnvelope,
+  ApplicationDetail,
   ApplicationsPageResponse,
+  ApplicationSummary,
+  ApprovalDecision,
   CockpitClient,
   ListApplicationsParams,
   QueueStatusResponse,
@@ -77,10 +80,25 @@ export function createCockpitClient(
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
   const fetchImpl = options.fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
 
-  async function requestJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  async function requestJson<T>(
+    path: string,
+    options: {
+      method?: "GET" | "POST";
+      body?: unknown;
+      signal?: AbortSignal;
+    } = {},
+  ): Promise<T> {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    let serializedBody: string | undefined;
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(options.body);
+    }
     const response = await fetchImpl(`${baseUrl}${path}`, {
-      headers: { Accept: "application/json" },
-      signal,
+      method: options.method ?? "GET",
+      headers,
+      body: serializedBody,
+      signal: options.signal,
     });
     if (!response.ok) {
       let body: unknown = null;
@@ -108,7 +126,7 @@ export function createCockpitClient(
 
   return {
     getQueueStatus(signal?: AbortSignal): Promise<QueueStatusResponse> {
-      return requestJson<QueueStatusResponse>("/api/queue/status", signal);
+      return requestJson<QueueStatusResponse>("/api/queue/status", { signal });
     },
     listApplications(
       params?: ListApplicationsParams,
@@ -116,7 +134,30 @@ export function createCockpitClient(
     ): Promise<ApplicationsPageResponse> {
       return requestJson<ApplicationsPageResponse>(
         buildApplicationsUrl("", params),
-        signal,
+        { signal },
+      );
+    },
+    getApplication(
+      applicationId: string,
+      signal?: AbortSignal,
+    ): Promise<ApplicationDetail> {
+      return requestJson<ApplicationDetail>(
+        `/api/applications/${encodeURIComponent(applicationId)}`,
+        { signal },
+      );
+    },
+    submitApproval(
+      applicationId: string,
+      decision: ApprovalDecision,
+      signal?: AbortSignal,
+    ): Promise<ApplicationSummary> {
+      return requestJson<ApplicationSummary>(
+        `/api/applications/${encodeURIComponent(applicationId)}/approval`,
+        {
+          method: "POST",
+          body: { decision },
+          signal,
+        },
       );
     },
   };

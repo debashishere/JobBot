@@ -6,6 +6,7 @@ import {
   computeBucketCounts,
   groupApplicationsByBucket,
   parseQueueQueryParams,
+  parseSelectedAppParam,
   resolveDefaultBucket,
   serializeQueueQueryParams,
 } from "./buckets";
@@ -176,5 +177,38 @@ describe("Queue Bucket domain logic", () => {
         source: "",
       }),
     ).toBe("?bucket=all");
+  });
+
+  it("parses and serializes optional ?app=<id> query parameter cleanly", () => {
+    expect(parseSelectedAppParam("")).toBeNull();
+    expect(parseSelectedAppParam("?bucket=needs_review&app=%20%20")).toBeNull();
+    expect(parseSelectedAppParam("?bucket=needs_review&app=app-42")).toBe("app-42");
+
+    expect(
+      serializeQueueQueryParams({
+        bucket: "needs_review",
+        q: "",
+        source: "",
+        app: "app-42",
+      }),
+    ).toBe("?bucket=needs_review&app=app-42");
+
+    expect(
+      serializeQueueQueryParams({
+        bucket: "needs_review",
+        q: "acme",
+        source: "greenhouse",
+        app: "app-42",
+      }),
+    ).toBe("?bucket=needs_review&q=acme&source=greenhouse&app=app-42");
+
+    expect(
+      serializeQueueQueryParams({
+        bucket: "needs_review",
+        q: "",
+        source: "",
+        app: "   ",
+      }),
+    ).toBe("?bucket=needs_review");
   });
 });
