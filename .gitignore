@@ -27,10 +27,8 @@ venv/
 jobbot.config.json
 master_profile.json
 
-# TDD runner transient logs, progress & PID files
-.scratch/tdd-runner-logs/
-.scratch/ralph-progress.txt
-.scratch/tdd-runner.pid
+# Ephemeral TDD runner queue, logs, progress & PID files
+.scratch/
 
 # Frontend build & node dependencies
 frontend/node_modules/
