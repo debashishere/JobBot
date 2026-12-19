@@ -29,6 +29,7 @@ master_profile.json
 
 # Ephemeral TDD runner queue, logs, progress & PID files
 .scratch/
+scripts/run-tdd-tickets.sh
 
 # Frontend build & node dependencies
 frontend/node_modules/
