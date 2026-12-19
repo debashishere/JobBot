@@ -268,6 +268,81 @@ export interface HeartbeatEvent {
   ts: string;
 }
 
+export type DoctorCheckStatus = "pass" | "warn" | "fail";
+
+export interface DoctorRequestPayload {
+  check_providers?: boolean;
+  check_sources?: boolean;
+}
+
+export interface DoctorCheck {
+  name: string;
+  status: DoctorCheckStatus;
+  summary: string;
+  remediation: string | null;
+  latency_ms: number | null;
+}
+
+export interface DoctorSummary {
+  passed: number;
+  warned: number;
+  failed: number;
+}
+
+export interface DoctorReportResponse {
+  exit_code: number;
+  summary: DoctorSummary;
+  checks: DoctorCheck[];
+}
+
+export interface ConfigMatchingSettings {
+  min_embedding_similarity: number;
+  min_fit_score: number;
+  top_k_bullets: number;
+}
+
+export interface ConfigEmbeddingProvider {
+  provider: string;
+  model: string;
+  dimensions: number | null;
+}
+
+export interface ConfigLlmProvider {
+  provider: string;
+  model: string;
+  api_key_env: string | null;
+}
+
+export interface ConfigSourceSummary {
+  type: string;
+  name: string;
+  enabled: boolean;
+}
+
+export interface ConfigAutoApproveSettings {
+  enabled: boolean;
+  allowed_ats: string[];
+  allowed_companies: string[];
+  min_fit_score: number;
+}
+
+export interface CockpitConfigResponse {
+  workspace_dir: string;
+  profile_path: string;
+  db_path: string;
+  artifacts_dir: string;
+  browser_profile_dir: string;
+  max_age_days: number;
+  matching: ConfigMatchingSettings;
+  providers: {
+    embedding: ConfigEmbeddingProvider;
+    matching: ConfigLlmProvider;
+    tailoring: ConfigLlmProvider;
+  };
+  sources: ConfigSourceSummary[];
+  auto_approve: ConfigAutoApproveSettings;
+}
+
 export type CockpitSseEvent =
   | { type: "run_started"; data: RunStartedEvent }
   | { type: "discovery_source_completed"; data: DiscoverySourceCompletedEvent }
@@ -303,6 +378,11 @@ export interface CockpitClient {
     signal?: AbortSignal,
   ): Promise<string>;
   getHealth(signal?: AbortSignal): Promise<HealthResponse>;
+  runDoctor(
+    payload?: DoctorRequestPayload,
+    signal?: AbortSignal,
+  ): Promise<DoctorReportResponse>;
+  getConfig(signal?: AbortSignal): Promise<CockpitConfigResponse>;
   startDiscoverRun(
     payload?: DiscoverRunPayload,
     signal?: AbortSignal,

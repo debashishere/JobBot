@@ -581,4 +581,106 @@ describe("createCockpitClient", () => {
       message: "No pending handoff for application app-77.",
     });
   });
+
+  it("posts preflight options to /api/doctor and fetches sanitized /api/config", async () => {
+    const doctorResponse = {
+      exit_code: 1,
+      summary: { passed: 5, warned: 1, failed: 1 },
+      checks: [
+        {
+          name: "chromium",
+          status: "pass",
+          summary: "Playwright headless Chromium launched and closed cleanly",
+          remediation: null,
+          latency_ms: 412.5,
+        },
+        {
+          name: "providers.matching",
+          status: "fail",
+          summary: "Missing OPENAI_API_KEY",
+          remediation: "Export OPENAI_API_KEY before running matching.",
+          latency_ms: 15.2,
+        },
+      ],
+    };
+    const configResponse = {
+      workspace_dir: "/tmp/jobbot",
+      profile_path: "/tmp/jobbot/master_profile.json",
+      db_path: "/tmp/jobbot/.jobbot/jobbot.sqlite3",
+      artifacts_dir: "/tmp/jobbot/.jobbot/artifacts",
+      browser_profile_dir: "/tmp/jobbot/.jobbot/browser-profile",
+      max_age_days: 14,
+      matching: {
+        min_embedding_similarity: 0.35,
+        min_fit_score: 0.7,
+        top_k_bullets: 8,
+      },
+      providers: {
+        embedding: { provider: "ollama", model: "nomic-embed-text", dimensions: 768 },
+        matching: { provider: "openai", model: "gpt-4o-mini", api_key_env: "OPENAI_API_KEY" },
+        tailoring: { provider: "anthropic", model: "claude-3-5-sonnet-latest", api_key_env: "ANTHROPIC_API_KEY" },
+      },
+      sources: [
+        { type: "greenhouse", name: "greenhouse:acme", enabled: true },
+        { type: "rss", name: "local-rss", enabled: false },
+      ],
+      auto_approve: {
+        enabled: false,
+        allowed_ats: [],
+        allowed_companies: [],
+        min_fit_score: 0.85,
+      },
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(doctorResponse), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(configResponse), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "doctor_failed",
+              message: "Preflight execution failed.",
+              details: {},
+            },
+          }),
+          { status: 500, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const client = createCockpitClient({ fetchFn: fetchMock });
+    const report = await client.runDoctor({
+      check_providers: true,
+      check_sources: false,
+    });
+    expect(report).toEqual(doctorResponse);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/doctor");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ check_providers: true, check_sources: false }),
+    });
+
+    const cfg = await client.getConfig();
+    expect(cfg).toEqual(configResponse);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/config");
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ method: "GET" });
+
+    await expect(client.runDoctor()).rejects.toMatchObject({
+      name: "CockpitApiError",
+      status: 500,
+      code: "doctor_failed",
+      message: "Preflight execution failed.",
+    });
+  });
 });

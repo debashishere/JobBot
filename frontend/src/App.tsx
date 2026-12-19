@@ -10,7 +10,9 @@ import type {
   ApplicationSummary,
   ApprovalDecision,
   CockpitClient,
+  CockpitConfigResponse,
   DiscoverySourceCompletedEvent,
+  DoctorReportResponse,
   HandoffDecision,
   PendingHandoff,
   QueueStatusResponse,
@@ -22,6 +24,8 @@ import { ApplicationDetailPane } from "./components/ApplicationDetailPane";
 import { ApplicationRow } from "./components/ApplicationRow";
 import { BucketChips } from "./components/BucketChips";
 import { BucketedList } from "./components/BucketedList";
+import { ConfigDrawer } from "./components/ConfigDrawer";
+import { DoctorDrawer } from "./components/DoctorDrawer";
 import { HumanHandoffBanner } from "./components/HumanHandoffBanner";
 import { LiveRunStrip } from "./components/LiveRunStrip";
 import { PaginationBar } from "./components/PaginationBar";
@@ -147,12 +151,33 @@ export default function App({ client: providedClient }: AppProps) {
   );
   const [resolvingHandoff, setResolvingHandoff] = useState<boolean>(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
+  const [activeDrawer, setActiveDrawer] = useState<"doctor" | "config" | null>(
+    null,
+  );
+  const [doctorCheckProviders, setDoctorCheckProviders] =
+    useState<boolean>(false);
+  const [doctorCheckSources, setDoctorCheckSources] =
+    useState<boolean>(false);
+  const [doctorLoading, setDoctorLoading] = useState<boolean>(false);
+  const [doctorError, setDoctorError] = useState<string | null>(null);
+  const [doctorReport, setDoctorReport] = useState<DoctorReportResponse | null>(
+    null,
+  );
+  const doctorAbortRef = useRef<AbortController | null>(null);
+  const [configLoading, setConfigLoading] = useState<boolean>(false);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [configData, setConfigData] = useState<CockpitConfigResponse | null>(
+    null,
+  );
+  const configAbortRef = useRef<AbortController | null>(null);
 
   const mountedRef = useRef<boolean>(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      doctorAbortRef.current?.abort();
+      configAbortRef.current?.abort();
     };
   }, []);
 
@@ -656,6 +681,11 @@ export default function App({ client: providedClient }: AppProps) {
       if (event.metaKey || event.ctrlKey || event.altKey) {
         return;
       }
+      if (event.key === "Escape" && activeDrawer !== null) {
+        event.preventDefault();
+        setActiveDrawer(null);
+        return;
+      }
       if (isEditableKeyboardTarget(event.target)) {
         return;
       }
@@ -696,6 +726,7 @@ export default function App({ client: providedClient }: AppProps) {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
+    activeDrawer,
     visibleApplicationIds,
     selectedAppId,
     items,
@@ -860,6 +891,80 @@ export default function App({ client: providedClient }: AppProps) {
     [client, pendingHandoff, resolvingHandoff],
   );
 
+  const handleRunDoctor = useCallback(async () => {
+    doctorAbortRef.current?.abort();
+    const controller = new AbortController();
+    doctorAbortRef.current = controller;
+    setDoctorLoading(true);
+    setDoctorError(null);
+    try {
+      const report = await client.runDoctor(
+        {
+          check_providers: doctorCheckProviders,
+          check_sources: doctorCheckSources,
+        },
+        controller.signal,
+      );
+      if (!mountedRef.current || doctorAbortRef.current !== controller) {
+        return;
+      }
+      setDoctorReport(report);
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        doctorAbortRef.current !== controller
+      ) {
+        return;
+      }
+      setDoctorError(
+        err instanceof Error ? err.message : "Failed to run Doctor preflight.",
+      );
+    } finally {
+      if (mountedRef.current && doctorAbortRef.current === controller) {
+        setDoctorLoading(false);
+      }
+    }
+  }, [client, doctorCheckProviders, doctorCheckSources]);
+
+  const loadConfig = useCallback(async () => {
+    configAbortRef.current?.abort();
+    const controller = new AbortController();
+    configAbortRef.current = controller;
+    setConfigLoading(true);
+    setConfigError(null);
+    try {
+      const cfg = await client.getConfig(controller.signal);
+      if (!mountedRef.current || configAbortRef.current !== controller) {
+        return;
+      }
+      setConfigData(cfg);
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        configAbortRef.current !== controller
+      ) {
+        return;
+      }
+      setConfigError(
+        err instanceof Error ? err.message : "Failed to load configuration.",
+      );
+    } finally {
+      if (mountedRef.current && configAbortRef.current === controller) {
+        setConfigLoading(false);
+      }
+    }
+  }, [client]);
+
+  useEffect(() => {
+    if (activeDrawer !== "config") {
+      configAbortRef.current?.abort();
+      return;
+    }
+    void loadConfig();
+  }, [activeDrawer, loadConfig]);
+
   const shellClassName = selectedAppId
     ? "cockpit-shell cockpit-shell--with-detail"
     : "cockpit-shell";
@@ -876,23 +981,48 @@ export default function App({ client: providedClient }: AppProps) {
           </p>
         </div>
 
-        <RunControlsBar
-          options={runOptions}
-          locked={isRunLocked(activeRun, startingRun)}
-          sseState={sseState}
-          confirmLiveSubmitOpen={confirmLiveSubmitOpen}
-          onOptionsChange={(next) => {
-            setRunOptions(next);
-            if (!requiresLiveSubmitConfirmation(next)) {
-              setConfirmLiveSubmitOpen(false);
-            }
-          }}
-          onTriggerRun={handleTriggerRun}
-          onConfirmLiveSubmit={() => {
-            void executeRun("submit");
-          }}
-          onCancelLiveSubmit={() => setConfirmLiveSubmitOpen(false)}
-        />
+        <div className="cockpit-header__actions">
+          <RunControlsBar
+            options={runOptions}
+            locked={isRunLocked(activeRun, startingRun)}
+            sseState={sseState}
+            confirmLiveSubmitOpen={confirmLiveSubmitOpen}
+            onOptionsChange={(next) => {
+              setRunOptions(next);
+              if (!requiresLiveSubmitConfirmation(next)) {
+                setConfirmLiveSubmitOpen(false);
+              }
+            }}
+            onTriggerRun={handleTriggerRun}
+            onConfirmLiveSubmit={() => {
+              void executeRun("submit");
+            }}
+            onCancelLiveSubmit={() => setConfirmLiveSubmitOpen(false)}
+          />
+
+          <div className="cockpit-utility-buttons">
+            <button
+              type="button"
+              className="btn-run"
+              aria-expanded={activeDrawer === "doctor"}
+              onClick={() =>
+                setActiveDrawer((prev) => (prev === "doctor" ? null : "doctor"))
+              }
+            >
+              Doctor
+            </button>
+            <button
+              type="button"
+              className="btn-run"
+              aria-expanded={activeDrawer === "config"}
+              onClick={() =>
+                setActiveDrawer((prev) => (prev === "config" ? null : "config"))
+              }
+            >
+              Config
+            </button>
+          </div>
+        </div>
       </header>
 
       {pendingHandoff && (
@@ -1050,6 +1180,34 @@ export default function App({ client: providedClient }: AppProps) {
           />
         )}
       </div>
+
+      {activeDrawer === "doctor" && (
+        <DoctorDrawer
+          checkProviders={doctorCheckProviders}
+          checkSources={doctorCheckSources}
+          loading={doctorLoading}
+          errorMessage={doctorError}
+          report={doctorReport}
+          onToggleProviders={setDoctorCheckProviders}
+          onToggleSources={setDoctorCheckSources}
+          onRunDoctor={() => {
+            void handleRunDoctor();
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
+
+      {activeDrawer === "config" && (
+        <ConfigDrawer
+          loading={configLoading}
+          errorMessage={configError}
+          config={configData}
+          onRetry={() => {
+            void loadConfig();
+          }}
+          onClose={() => setActiveDrawer(null)}
+        />
+      )}
     </main>
   );
 }

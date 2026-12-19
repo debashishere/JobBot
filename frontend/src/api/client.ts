@@ -5,7 +5,10 @@ import type {
   ApplicationSummary,
   ApprovalDecision,
   CockpitClient,
+  CockpitConfigResponse,
   DiscoverRunPayload,
+  DoctorReportResponse,
+  DoctorRequestPayload,
   EvalRunPayload,
   HandoffResolvePayload,
   HandoffResolveResponse,
@@ -207,6 +210,19 @@ export function createCockpitClient(
     },
     getHealth(signal?: AbortSignal): Promise<HealthResponse> {
       return requestJson<HealthResponse>("/api/health", { signal });
+    },
+    runDoctor(
+      payload: DoctorRequestPayload = {},
+      signal?: AbortSignal,
+    ): Promise<DoctorReportResponse> {
+      return requestJson<DoctorReportResponse>("/api/doctor", {
+        method: "POST",
+        body: payload,
+        signal,
+      });
+    },
+    getConfig(signal?: AbortSignal): Promise<CockpitConfigResponse> {
+      return requestJson<CockpitConfigResponse>("/api/config", { signal });
     },
     startDiscoverRun(
       payload: DiscoverRunPayload = {},

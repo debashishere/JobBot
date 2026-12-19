@@ -70,6 +70,10 @@ _Avoid_: subprocess runner, external worker daemon, multi-run queue.
 The mid-submission browser intervention pause (`handoff_required`) triggered by an `ATS Submitter` on CAPTCHAs, verification prompts, or unmapped required fields, resolved explicitly by the operator via CLI prompt or the `Pipeline Cockpit` handoff dialog (`submitted`, `skip`, or `fail`).
 _Avoid_: CAPTCHA solver, auto-bypass, silent skip.
 
+### Queue Bucket
+An operator-facing filter and list group in the `Pipeline Cockpit` (`Needs Review`, `Ready to Submit`, `In Progress`, `Failed`, `Submitted`, `Skipped`) that maps the 10 persisted `ApplicationStatus` lifecycle values into actionable UI workflows.
+_Avoid_: pipeline stage, raw queue status.
+
 
 
 

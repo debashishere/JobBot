@@ -7,6 +7,8 @@ import type {
   ApplicationDetail,
   ApplicationSummary,
   CockpitClient,
+  CockpitConfigResponse,
+  DoctorReportResponse,
   QueueStatusCounts,
 } from "./api/types";
 
@@ -122,6 +124,8 @@ function makeDetail(
 function makeRunClientDefaults(): Pick<
   CockpitClient,
   | "getHealth"
+  | "runDoctor"
+  | "getConfig"
   | "startDiscoverRun"
   | "startPipelineRun"
   | "startSubmitRun"
@@ -134,6 +138,8 @@ function makeRunClientDefaults(): Pick<
       active_run: null,
       pending_handoff: null,
     }),
+    runDoctor: vi.fn(),
+    getConfig: vi.fn(),
     startDiscoverRun: vi.fn(),
     startPipelineRun: vi.fn(),
     startSubmitRun: vi.fn(),
@@ -2657,6 +2663,336 @@ describe("Pipeline Cockpit App", () => {
     });
     expect(
       screen.queryByRole("region", { name: /Human handoff/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("opens Doctor drawer from top bar, toggles checks, shows loading/error/results, and dismisses via Close and Esc", async () => {
+    const user = userEvent.setup();
+    installStubEventSource();
+
+    let resolveDoctor!: (value: DoctorReportResponse) => void;
+    const runDoctor = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<DoctorReportResponse>((resolve) => {
+            resolveDoctor = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new Error("Doctor probe timed out"))
+      .mockResolvedValueOnce({
+        exit_code: 0,
+        summary: { passed: 2, warned: 0, failed: 0 },
+        checks: [
+          {
+            name: "config",
+            status: "pass",
+            summary: "Loaded jobbot.config.json",
+            remediation: null,
+            latency_ms: 0.4,
+          },
+          {
+            name: "sources",
+            status: "pass",
+            summary: "All 2 sources reachable",
+            remediation: null,
+            latency_ms: 85.2,
+          },
+        ],
+      });
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({
+        total: 0,
+        counts: makeCounts(),
+      }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 0,
+        limit: 25,
+        offset: 0,
+        items: [],
+      }),
+      getApplication: vi.fn(),
+      submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
+      getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
+      runDoctor,
+    };
+
+    render(<App client={client} />);
+
+    const doctorBtn = await screen.findByRole("button", { name: "Doctor" });
+    await user.click(doctorBtn);
+
+    const dialog = screen.getByRole("dialog", { name: /Doctor preflight/i });
+    expect(doctorBtn).toHaveAttribute("aria-expanded", "true");
+
+    const providersToggle = within(dialog).getByRole("checkbox", {
+      name: /check_providers/i,
+    });
+    const sourcesToggle = within(dialog).getByRole("checkbox", {
+      name: /check_sources/i,
+    });
+    expect(providersToggle).not.toBeChecked();
+    expect(sourcesToggle).not.toBeChecked();
+
+    await user.click(providersToggle);
+    expect(providersToggle).toBeChecked();
+
+    const triggerBtn = within(dialog).getByRole("button", {
+      name: "Run Doctor",
+    });
+    await user.click(triggerBtn);
+
+    expect(runDoctor).toHaveBeenNthCalledWith(
+      1,
+      { check_providers: true, check_sources: false },
+      expect.any(AbortSignal),
+    );
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      /Running preflight checks/i,
+    );
+    expect(triggerBtn).toBeDisabled();
+
+    await act(async () => {
+      resolveDoctor({
+        exit_code: 1,
+        summary: { passed: 5, warned: 1, failed: 1 },
+        checks: [
+          {
+            name: "chromium",
+            status: "pass",
+            summary: "Playwright headless Chromium launched cleanly",
+            remediation: null,
+            latency_ms: 436.9,
+          },
+          {
+            name: "embedding_store",
+            status: "warn",
+            summary: "No profile embeddings synced yet",
+            remediation: "Run jobbot run to sync profile embeddings.",
+            latency_ms: 2.1,
+          },
+          {
+            name: "providers.matching",
+            status: "fail",
+            summary: "OPENAI_API_KEY is not set",
+            remediation: "Export OPENAI_API_KEY in your shell environment.",
+            latency_ms: null,
+          },
+        ],
+      });
+    });
+
+    expect(triggerBtn).toBeEnabled();
+    expect(dialog).toHaveTextContent("5 passed");
+    expect(dialog).toHaveTextContent("1 warned");
+    expect(dialog).toHaveTextContent("1 failed");
+
+    const checkList = within(dialog).getByRole("list", {
+      name: /Preflight checks/i,
+    });
+    const items = within(checkList).getAllByRole("listitem");
+    expect(items).toHaveLength(3);
+    expect(items[0]).toHaveTextContent("chromium");
+    expect(items[0]).toHaveTextContent("Pass");
+    expect(items[0]).toHaveTextContent("436.9 ms");
+    expect(items[1]).toHaveTextContent("embedding_store");
+    expect(items[1]).toHaveTextContent("Warn");
+    expect(items[1]).toHaveTextContent("Run jobbot run to sync profile embeddings.");
+    expect(items[2]).toHaveTextContent("providers.matching");
+    expect(items[2]).toHaveTextContent("Fail");
+    expect(items[2]).toHaveTextContent("Export OPENAI_API_KEY in your shell environment.");
+
+    // Error state on failed run
+    await user.click(sourcesToggle);
+    await user.click(triggerBtn);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Doctor probe timed out",
+    );
+
+    // Dismiss with Close button and re-open to verify Esc dismissal
+    await user.click(
+      within(dialog).getByRole("button", { name: /Close Doctor/i }),
+    );
+    expect(
+      screen.queryByRole("dialog", { name: /Doctor preflight/i }),
+    ).not.toBeInTheDocument();
+    expect(doctorBtn).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(doctorBtn);
+    const reopened = screen.getByRole("dialog", { name: /Doctor preflight/i });
+    within(reopened)
+      .getByRole("checkbox", { name: /check_providers/i })
+      .focus();
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: /Doctor preflight/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("opens read-only Config drawer from top bar, shows loading/error/retry and sanitized settings, and dismisses via Close and Esc", async () => {
+    const user = userEvent.setup();
+    installStubEventSource();
+
+    const sampleConfig: CockpitConfigResponse = {
+      workspace_dir: "/Users/op/JobBot",
+      profile_path: "/Users/op/JobBot/master_profile.json",
+      db_path: "/Users/op/JobBot/.jobbot/sandbox/jobbot.sqlite3",
+      artifacts_dir: "/Users/op/JobBot/.jobbot/sandbox/artifacts",
+      browser_profile_dir: "/Users/op/JobBot/.jobbot/sandbox/browser-profile",
+      max_age_days: 14,
+      matching: {
+        min_embedding_similarity: 0.35,
+        min_fit_score: 0.72,
+        top_k_bullets: 8,
+      },
+      providers: {
+        embedding: {
+          provider: "ollama",
+          model: "nomic-embed-text",
+          dimensions: 768,
+        },
+        matching: {
+          provider: "openai",
+          model: "gpt-4o-mini",
+          api_key_env: "OPENAI_API_KEY",
+        },
+        tailoring: {
+          provider: "anthropic",
+          model: "claude-3-5-sonnet-latest",
+          api_key_env: "ANTHROPIC_API_KEY",
+        },
+      },
+      sources: [
+        { type: "greenhouse", name: "greenhouse:acme", enabled: true },
+        { type: "rss", name: "custom-rss", enabled: false },
+      ],
+      auto_approve: {
+        enabled: true,
+        allowed_ats: ["greenhouse", "lever"],
+        allowed_companies: [],
+        min_fit_score: 0.88,
+      },
+    };
+
+    let rejectFirstConfig!: (reason: Error) => void;
+    const getConfig = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<CockpitConfigResponse>((_, reject) => {
+            rejectFirstConfig = reject;
+          }),
+      )
+      .mockResolvedValueOnce(sampleConfig);
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({
+        total: 0,
+        counts: makeCounts(),
+      }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 0,
+        limit: 25,
+        offset: 0,
+        items: [],
+      }),
+      getApplication: vi.fn(),
+      submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
+      getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
+      getConfig,
+    };
+
+    render(<App client={client} />);
+
+    // Open Doctor first to verify mutual exclusion when clicking Config
+    const doctorBtn = await screen.findByRole("button", { name: "Doctor" });
+    await user.click(doctorBtn);
+    expect(
+      screen.getByRole("dialog", { name: /Doctor preflight/i }),
+    ).toBeInTheDocument();
+
+    const configBtn = screen.getByRole("button", { name: "Config" });
+    await user.click(configBtn);
+
+    expect(
+      screen.queryByRole("dialog", { name: /Doctor preflight/i }),
+    ).not.toBeInTheDocument();
+    expect(configBtn).toHaveAttribute("aria-expanded", "true");
+
+    const dialog = screen.getByRole("dialog", { name: /Configuration/i });
+    expect(getConfig).toHaveBeenCalledTimes(1);
+    expect(getConfig).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      /Loading configuration/i,
+    );
+
+    await act(async () => {
+      rejectFirstConfig(new Error("Config endpoint unavailable"));
+    });
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Config endpoint unavailable",
+    );
+
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(dialog).toHaveTextContent("/Users/op/JobBot/.jobbot/sandbox/jobbot.sqlite3");
+    });
+
+    // Paths
+    expect(dialog).toHaveTextContent("/Users/op/JobBot");
+    expect(dialog).toHaveTextContent("/Users/op/JobBot/master_profile.json");
+    expect(dialog).toHaveTextContent("/Users/op/JobBot/.jobbot/sandbox/artifacts");
+    expect(dialog).toHaveTextContent(
+      "/Users/op/JobBot/.jobbot/sandbox/browser-profile",
+    );
+
+    // Matching & discovery thresholds
+    expect(dialog).toHaveTextContent("14 days");
+    expect(dialog).toHaveTextContent("0.35");
+    expect(dialog).toHaveTextContent("0.72");
+    expect(dialog).toHaveTextContent("8");
+
+    // Providers (env var names only)
+    expect(dialog).toHaveTextContent("ollama");
+    expect(dialog).toHaveTextContent("nomic-embed-text");
+    expect(dialog).toHaveTextContent("768");
+    expect(dialog).toHaveTextContent("OPENAI_API_KEY");
+    expect(dialog).toHaveTextContent("ANTHROPIC_API_KEY");
+
+    // Sources
+    expect(dialog).toHaveTextContent("greenhouse:acme");
+    expect(dialog).toHaveTextContent("Enabled");
+    expect(dialog).toHaveTextContent("custom-rss");
+    expect(dialog).toHaveTextContent("Disabled");
+
+    // Auto-approve
+    expect(dialog).toHaveTextContent("0.88");
+    expect(dialog).toHaveTextContent("greenhouse, lever");
+    expect(dialog).toHaveTextContent("None");
+
+    // Close via Close button
+    await user.click(
+      within(dialog).getByRole("button", { name: /Close Config/i }),
+    );
+    expect(
+      screen.queryByRole("dialog", { name: /Configuration/i }),
+    ).not.toBeInTheDocument();
+    expect(configBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Re-open and dismiss via Esc
+    await user.click(configBtn);
+    expect(
+      await screen.findByRole("dialog", { name: /Configuration/i }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: /Configuration/i }),
     ).not.toBeInTheDocument();
   });
 });
