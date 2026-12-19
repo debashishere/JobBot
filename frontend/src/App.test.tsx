@@ -2995,4 +2995,72 @@ describe("Pipeline Cockpit App", () => {
       screen.queryByRole("dialog", { name: /Configuration/i }),
     ).not.toBeInTheDocument();
   });
+
+  it("does not resurrect activeRun when run_finished arrives via SSE before startDiscoverRun resolves", async () => {
+    const user = userEvent.setup();
+    const sseInstances = installStubEventSource();
+
+    let resolveStart!: (value: { run_id: string; kind: "discover" }) => void;
+    const startDiscoverRun = vi.fn<CockpitClient["startDiscoverRun"]>(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+    );
+
+    const client: CockpitClient = {
+      getQueueStatus: vi.fn().mockResolvedValue({
+        total: 0,
+        counts: makeCounts(),
+      }),
+      listApplications: vi.fn().mockResolvedValue({
+        total: 0,
+        limit: 25,
+        offset: 0,
+        items: [],
+      }),
+      getApplication: vi.fn(),
+      submitApproval: vi.fn(),
+      retryApplication: vi.fn(),
+      getArtifactText: vi.fn(),
+      ...makeRunClientDefaults(),
+      startDiscoverRun,
+    };
+
+    render(<App client={client} />);
+    await screen.findByText("0 total applications in queue");
+
+    const discoverBtn = screen.getByRole("button", { name: "Discover" });
+    await user.click(discoverBtn);
+
+    sseInstances[0].emitEvent("run_started", {
+      run_id: "run_fast_1",
+      kind: "discover",
+      params: { per_source_limit: null },
+    });
+    sseInstances[0].emitEvent("run_finished", {
+      run_id: "run_fast_1",
+      kind: "discover",
+      status: "completed",
+      summary: {
+        total_discovered: 2,
+        total_enqueued: 2,
+        total_deduplicated: 0,
+        total_filtered_stale: 0,
+      },
+      error: null,
+    });
+
+    resolveStart({ run_id: "run_fast_1", kind: "discover" });
+
+    const liveStrip = await screen.findByRole("region", {
+      name: "Live run progress",
+    });
+    await waitFor(() => {
+      expect(liveStrip).toHaveTextContent(
+        "Discover completed: 2 discovered, 2 enqueued, 0 deduplicated, 0 stale",
+      );
+      expect(discoverBtn).toBeEnabled();
+    });
+  });
 });

@@ -2,7 +2,7 @@
 
 This document specifies the local HTTP + Server-Sent Events (SSE) API contract for **JobBot's** `Pipeline Cockpit` (`jobbot ui`), grounded in the existing Python domain models and queue primitives in `src/jobbot/` and [ADR 0006](adr/0006-react-vite-spa-with-fastapi.md) / [ADR 0007](adr/0007-in-process-single-run-sse.md).
 
-> **Implementation Status:** The CLI/pipeline backend (`discover`, `run`, `eval`, `review`, `submit`, `status`, `show`, `retry`, `doctor`) and the FastAPI/Starlette HTTP/SSE backend (`jobbot ui`, `src/jobbot/ui_server.py`) are implemented and verified. The React/Vite `Pipeline Cockpit` SPA bundle (`frontend/` -> `src/jobbot/ui_static/`) is not yet built.
+> **Implementation Status:** The CLI/pipeline backend (`discover`, `run`, `eval`, `review`, `submit`, `status`, `show`, `retry`, `doctor`), the FastAPI/Starlette HTTP/SSE backend (`jobbot ui`, `src/jobbot/ui_server.py`), and the compiled React/Vite `Pipeline Cockpit` SPA bundle (`frontend/` -> `src/jobbot/ui_static/`) are implemented and verified end-to-end.
 
 ---
 
@@ -416,18 +416,16 @@ Streams real-time updates for the active run and queue transitions (`Content-Typ
 
 ---
 
-## 5. Remaining Backend Work to Implement This API
+## 5. Implementation Summary
 
-Based on the current `src/jobbot/` implementation, the core pipeline stages need **no architectural changes**; only the thin web/run-manager layer and a few minor enhancements are needed:
+The full local stack specified above is shipped across the Python backend and bundled React/Vite frontend:
 
-1. **Web Server & Dependencies (`pyproject.toml`, `src/jobbot/ui_server.py`, `src/jobbot/cli.py`):**
-   - Add `fastapi` and `uvicorn` (either in core `dependencies` or `[project.optional-dependencies] ui`).
-   - Add `jobbot ui` subcommand in [cli.py](file:///Users/debashisroy/Documents/JobBot/src/jobbot/cli.py) honoring root `--config`, `--db-path`, `--artifacts-dir`, `--sandbox-dir`, and `--sandbox-db`.
-2. **In-Process Run Manager & SSE Hub:**
-   - Implement `RunManager` (`asyncio.Lock` + `asyncio.Queue` subscribers) wrapping `DiscoveryRunner`, `run_pipeline`, `submit_applications`, and `run_evaluation`.
-   - Pass an async `HandoffCallback` bridge into `submit_applications` (via `SubmissionRequest.handoff`) backed by `asyncio.Future` so `handoff_required` SSE events unblock when `POST /api/runs/current/handoff` arrives.
-3. **Minor Enhancements to Existing BE Modules:**
-   - Add an optional progress/event hook to [pipeline.py](file:///Users/debashisroy/Documents/JobBot/src/jobbot/pipeline.py) / [runtime.py](file:///Users/debashisroy/Documents/JobBot/src/jobbot/runtime.py) / [discovery.py](file:///Users/debashisroy/Documents/JobBot/src/jobbot/discovery.py) to emit `application_updated` and `discovery_source_completed` events during long runs.
-   - Add `offset` + total-count filtering (or SQL `COUNT(*)`/`LIMIT`/`OFFSET`) to `DurableJobQueue.list_applications` in [queue.py](file:///Users/debashisroy/Documents/JobBot/src/jobbot/queue.py) for scalable UI table pagination.
-   - Preserve existing `pre_submit_screenshot_path` when a live `submit` completes after a prior `--stop-before-submit` run in [submission.py](file:///Users/debashisroy/Documents/JobBot/src/jobbot/submission.py) (optional polish).
-   - Add an optional `created_at` column to `audit_events` in [queue.py](file:///Users/debashisroy/Documents/JobBot/src/jobbot/queue.py) / [models.py](file:///Users/debashisroy/Documents/JobBot/src/jobbot/models.py) if the UI timeline needs wall-clock timestamps.
+1. **Web Server & CLI Entrypoint (`pyproject.toml`, `src/jobbot/ui_server.py`, `src/jobbot/cli.py`):**
+   - Loopback-only FastAPI/Uvicorn server (`jobbot ui`, honoring `--config`, `--db-path`, `--artifacts-dir`, `--sandbox-dir`, and `--sandbox-db`).
+   - Serves the compiled `Pipeline Cockpit` static SPA bundle from `src/jobbot/ui_static/` alongside `/api/*` endpoints.
+2. **In-Process Run Manager & SSE Hub (`src/jobbot/ui_server.py`):**
+   - `RunManager` coordinates `discover`, `pipeline`, `submit`, and `eval` under a single active-run `asyncio.Lock` and broadcasts `run_started`, `discovery_source_completed`, `application_updated`, `handoff_required`, `handoff_resolved`, `run_finished`, and `heartbeat` events over `/api/events`.
+   - `POST /api/runs/current/handoff` resolves an `asyncio.Future` awaited by `submit_applications()` during `Human Handoff` pauses.
+3. **Queue, Audit & Frontend SPA (`src/jobbot/queue.py`, `src/jobbot/submission.py`, `frontend/`):**
+   - Paginated queue filtering (`DurableJobQueue.query_applications`), `audit_events.created_at` timestamps, and preserved `pre_submit_screenshot_path` across dry-run and live submissions.
+   - React/TypeScript/Vite `Pipeline Cockpit` (`frontend/`) compiled into `src/jobbot/ui_static/` ([ADR 0008](adr/0008-bundled-static-ui-assets.md)) and verified with unit/component tests and real-browser Playwright E2E tests (`tests/test_ui_e2e_browser.py`).

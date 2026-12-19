@@ -170,6 +170,7 @@ export default function App({ client: providedClient }: AppProps) {
     null,
   );
   const configAbortRef = useRef<AbortController | null>(null);
+  const finishedRunIdsRef = useRef<Set<string>>(new Set());
 
   const mountedRef = useRef<boolean>(true);
   useEffect(() => {
@@ -237,7 +238,12 @@ export default function App({ client: providedClient }: AppProps) {
         if (cancelled) {
           return;
         }
-        setActiveRun(health.active_run);
+        setActiveRun(
+          health.active_run &&
+            !finishedRunIdsRef.current.has(health.active_run.run_id)
+            ? health.active_run
+            : null,
+        );
         setPendingHandoff(
           health.pending_handoff ?? health.active_run?.pending_handoff ?? null,
         );
@@ -266,6 +272,9 @@ export default function App({ client: providedClient }: AppProps) {
         }
         switch (event.type) {
           case "run_started":
+            if (finishedRunIdsRef.current.has(event.data.run_id)) {
+              break;
+            }
             setRunError(null);
             setLiveStripDismissed(false);
             setLastRunFinished(null);
@@ -306,6 +315,7 @@ export default function App({ client: providedClient }: AppProps) {
             );
             break;
           case "run_finished":
+            finishedRunIdsRef.current.add(event.data.run_id);
             setLiveStripDismissed(false);
             setLastRunFinished(event.data);
             setActiveRun((prev) =>
@@ -795,12 +805,14 @@ export default function App({ client: providedClient }: AppProps) {
           return;
         }
         setActiveRun((prev) =>
-          prev ?? {
-            run_id: accepted.run_id,
-            kind: accepted.kind,
-            started_at: new Date().toISOString(),
-            pending_handoff: null,
-          },
+          prev || finishedRunIdsRef.current.has(accepted.run_id)
+            ? prev
+            : {
+                run_id: accepted.run_id,
+                kind: accepted.kind,
+                started_at: new Date().toISOString(),
+                pending_handoff: null,
+              },
         );
       } catch (err) {
         if (!mountedRef.current) {
